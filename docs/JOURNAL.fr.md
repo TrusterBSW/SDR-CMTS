@@ -1168,3 +1168,20 @@ edge PHY passe maintenant uniquement par le récepteur du FPGA du 7020 ; une car
 `--no-edgephy-us`) est en descendant seul, son montant coupé (`us_enable=0`), sans récepteur côté MAC (les intervalles
 acquittés dès qu'ils sont passés). Le 7010 reste utile comme capacité descendante bon marché, à côté d'un 7020 : c'est
 la suite (plusieurs cartes dans un CMTS). L'ancien chemin : étiquette `edgephy-7010-us`.
+
+Plusieurs cartes edge PHY dans un CMTS (27/11/2026). Demande de l'utilisateur : un 7020 (4 DS + le montant) et des
+7010 qui ajoutent des canaux descendants pour pas cher. `--edgephy-host a,b,...` : la première carte est la
+principale (canal primaire, SYNC/MAP, montant, ranging), les autres en descendant seul, leurs canaux agrégés (non
+primaires dans la MDD). Les canaux sont répartis en blocs contigus selon ce que le `/status` de chaque carte dit
+pouvoir émettre (`ds.slots`, ajouté par la session 7020 ; 4 sinon, 6 pour un futur 7010 à 6 canaux), le découpage
+le plus équilibré qui garde le primaire sur la première ; deux adresses de la même carte (`board.id`, la MAC de
+son eth0) sont refusées. Un processus radio par carte, chacune avec son propre tick, son T0 et sa cadence (lue dans
+EPHR : un 7010 à 55,616 MS/s, 8 échantillons par symbole, a G = 13 056 en 256-QAM) : la principale publie en
+mémoire partagée sa droite d'horloge et le tick de son bloc 0 (ClockShare, recalée chaque seconde), et chaque
+suiveuse numérote ses groupes pour que son bloc k parte quand la principale passe le sien. À 3/4 de groupe
+d'écart (~180 µs) elle saute un numéro (son FPGA émet 8 paquets nuls à sa place) ou retire du bloc le groupe qui a
+le plus de paquets nuls, comme les B210 suiveuses ; un bloc perdu (anneau plein) la resynchronise. En simulation,
+une suiveuse à 55,616 MS/s et 100 ppm d'écart : 34 072 groupes, 60 µs d'écart médian, 213 µs au plus, 3 numéros
+sautés en 8 s ; le CMTS entier sur un 7020 et un 7010 à 6 canaux (10 DS, 306-378 MHz) : les deux cartes en continu,
+le montant par la première seulement (`tests/test_edgephy.py`, `configs/edgephy-multi.toml`). Pas encore sur les
+cartes (T92).

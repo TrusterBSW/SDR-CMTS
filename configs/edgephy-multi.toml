@@ -1,0 +1,31 @@
+# Several edge PHY boards in one CMTS: a Fishball 7020 (image "cmts": 4 DS + the upstream
+# demodulated in its FPGA) and Fishball 7010s adding downstream channels (cheap DS capacity).
+# The first address is the primary: primary channel, SYNC / MAP, the upstream and the ranging;
+# the others are downstream only, their channels bonded with the primary's. Each board has its
+# own clock (tick, T0, sample rate): the followers put each block on the air with the primary's,
+# within ~180 us (cmts/edgephy.py). The channels are split by what each board's /status says
+# it can send (ds.slots, 4 when not said), adjacent frequencies on each board.
+#   python3 sdr_cmts.py --all-in-one --config configs/edgephy-multi.toml
+# They start silent (attenuation 89.75 dB): set edgephy_att only on a closed coax, never on a
+# live operator network.
+
+[radio]
+sdr = "edgephy"
+edgephy_host = ["10.5.1.96", "10.5.1.97"]     # the 7020 first, then the 7010(s)
+# edgephy_att = [40, 40]    # TX attenuation per board (dB), or one for all; unset = left as it is
+# edgephy_iface = "enp4s0"  # when another link (Wi-Fi) is on the boards' subnet
+
+[downstream]
+freq = 306e6                # primary, on the first board
+ds_channels = 8             # 4 + 4 (a 7010 at 6 channels: 10, with ds_layout = "up")
+ds_layout = "around"        # 282-306 on the 7020, 314-338 on the 7010
+
+[upstream]
+us_channels = 1             # the 7020's, 53-65 MHz
+us_freq = 60e6
+us_mode = "atdma"
+us_rate = 32                # 5.12 Msym/s
+us_target = -20             # dBFS of the ranged bursts at the 7020's ADC
+
+[provisioning]
+dns = "1.1.1.1"

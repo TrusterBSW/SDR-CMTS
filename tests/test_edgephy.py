@@ -7,9 +7,12 @@
     air tick (T0 + n x G) and not more than the lead earlier;
   - the time base given to the MAC (base: the MAC's block 0 on group n0);
   - a restarted board core (new T0) stops the radio process (fatal) instead of drifting;
+  - several boards: the channels split by board, a follower with its own sample rate and a
+    drifting oscillator putting each group on the air with the primary's;
   - the whole CMTS on a downstream-only board (a Fishball 7010: upstream off, no command sent),
     then on a Fishball 7020 image "cmts" (/status: us.bursts.present; the upstream commands
-    from the MAC process, cmts/edge_upstream.py)."""
+    from the MAC process, cmts/edge_upstream.py), then on a 7020 + a 7010 with 6 channels at
+    55.616 MS/s (10 DS), then the same board behind two addresses (refused)."""
 import collections
 import os
 import socket
@@ -58,21 +61,22 @@ class Board:
     datagrams with the board tick at arrival; as a 7020 (bursts), answers every upstream command
     with "nothing found"."""
 
-    def __init__(self, qam=256, mask=0xF):
+    def __init__(self, qam=256, mask=0xF, host="127.0.0.1", rate=FS, ppm=0.0):
         self.t_origin = time.perf_counter() - 3.7
         self.T0, self.epoch, self.qam, self.mask = 123457, 3, qam, mask
-        self.G = ep.group_samples(qam)
+        self.rate, self.true_rate = rate, rate * (1 + ppm * 1e-6)      # (said, and that of its oscillator)
+        self.G = ep.group_samples(qam, int(round(rate / ep.SYMRATE)))
         self.groups = {}                       # n -> (tick at arrival, mask, payload)
         self.peer = None
         self.stop = threading.Event()
         self.c = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.c.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.c.bind(("127.0.0.1", PORTS[1]))
+        self.c.bind((host, PORTS[1]))
         self.c.settimeout(0.1)
         self.d = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.d.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8 << 20)
         self.d.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.d.bind(("127.0.0.1", PORTS[0]))
+        self.d.bind((host, PORTS[0]))
         self.d.settimeout(0.1)
         self.u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.bursts = False                    # 7020 image: commands in, results out, no samples
@@ -81,7 +85,11 @@ class Board:
             threading.Thread(target=f, daemon=True).start()
 
     def tick(self):
-        return int((time.perf_counter() - self.t_origin) * FS)
+        return int((time.perf_counter() - self.t_origin) * self.true_rate)
+
+    def host_of(self, tick):
+        """Host time (perf_counter) at which this board's tick comes, on its own oscillator."""
+        return self.t_origin + tick / self.true_rate
 
     def _ctl(self):
         while not self.stop.is_set():
@@ -108,7 +116,7 @@ class Board:
             if magic != ep.MAGIC_QUERY:
                 continue
             self.peer = addr[0]
-            vals = [ep.MAGIC_REPLY, 1, nonce, self.tick(), self.T0, 0, self.epoch, 1, int(FS), self.G,
+            vals = [ep.MAGIC_REPLY, 1, nonce, self.tick(), self.T0, 0, self.epoch, 1, int(round(self.rate)), self.G,
                     self.qam, self.mask] + [0] * 12
             self.c.sendto(struct.pack(ep.REPLY_FMT, *vals), addr)
 
@@ -216,6 +224,113 @@ check("processus radio terminé", not th.is_alive())
 board.close()
 pk.close()
 
+# ---------------------------------------------------------------- several boards
+import sdr_cmts                                        # noqa: E402
+
+
+def chans_of(freq, n, layout):
+    a = types.SimpleNamespace(freq=freq, ds_channels=n, ds_layout=layout, ds_spacing=8e6)
+    return sdr_cmts.ds_channels(a)
+
+
+c8 = chans_of(306e6, 8, "around")
+g8 = sdr_cmts.board_groups(c8, [4, 4])
+check("8 DS autour de 306 sur 2 cartes de 4 : 282-306 (primaire) sur la première, 314-338 sur la seconde",
+      [[c8[i][1] / 1e6 for i in g] for g in g8] == [[282, 290, 298, 306], [314, 322, 330, 338]], str(g8))
+c10 = chans_of(306e6, 10, "up")
+g10 = sdr_cmts.board_groups(c10, [4, 6])
+check("10 DS à partir de 306 sur une carte de 4 et une de 6 : 4 + 6, contigus",
+      [len(g) for g in g10] == [4, 6] and 0 in g10[0] and min(c10[i][1] for i in g10[1]) == 338e6, str(g10))
+try:
+    sdr_cmts.board_groups(chans_of(306e6, 10, "around"), [4, 6])
+    check("10 DS « around » sur 4 + 6 : refusé (le primaire au milieu)", False)
+except ValueError:
+    check("10 DS « around » sur 4 + 6 : refusé (le primaire au milieu)", True)
+check("ds_plan sur 6 emplacements", ep.ds_plan([338e6 + 8e6 * k for k in range(6)], 8e6, 6) == (338e6, list(range(6)), 0x3F))
+check("follow_step : dans la tolérance / numéro sauté / groupe retiré / resynchronisation",
+      ep.follow_step(100.3, 100) == (100, 0) and ep.follow_step(100.8, 100) == (101, 1)
+      and ep.follow_step(99.2, 100) == (100, -1) and ep.follow_step(150.2, 100) == (150, 2)
+      and ep.follow_step(7.6, None) == (8, 2))
+
+# a primary board and a follower with another sample rate (55.616 MS/s: 8 per symbol) and an
+# oscillator 100 ppm off (~0.8 ms in 8 s): the follower's groups on the air with the primary's
+board = Board()
+board2 = Board(host="127.0.0.2", rate=8 * ep.SYMRATE, ppm=100.0)
+share = [0.0] * 6
+NBLK2 = int(8.0 / (BLOCK * 204 * 8 / (ep.SYMRATE * 8)))   # ~8 s of blocks
+pk1, pk2 = PacketRing(NCH, BLOCK, 5), PacketRing(NCH, BLOCK, 11)
+msgs, msgs2, logs2 = [], [], []
+
+
+class Q2:
+    def put(self, m):
+        msgs2.append(m)
+
+
+stop_ev = types.SimpleNamespace(value=0)
+p2 = dict(p, ep_host="127.0.0.2", follow=True, ep_tag="EDGEPHY2", pk_shape=(NCH, BLOCK, 11))
+th1 = threading.Thread(target=ep.edgephy_main, args=(p, pk1, Q(), stop_ev, logs.append, share), daemon=True)
+th2 = threading.Thread(target=ep.edgephy_main, args=(p2, pk2, Q2(), stop_ev, logs2.append, share), daemon=True)
+th1.start()
+th2.start()
+
+
+def feed(ring):
+    e = threading.Event()
+    for k in range(NBLK2):
+        if not ring.put(list(block(k)), e, k):
+            return
+
+
+f1 = threading.Thread(target=feed, args=(pk1,), daemon=True)
+f1.start()
+t_wait = time.monotonic() + 10
+while time.monotonic() < t_wait and not any(m[0] == "started" for m in msgs2):
+    time.sleep(0.01)
+f2 = threading.Thread(target=feed, args=(pk2,), daemon=True)
+f2.start()
+f1.join(20)
+f2.join(20)
+time.sleep(0.3)
+stop_ev.value = 1
+th1.join(3)
+th2.join(3)
+check("deux cartes : la suiveuse démarre sur l'horaire de la principale", any(m[0] == "started" for m in msgs2)
+      and not any(m[0] == "fatal" for m in msgs + msgs2), str([m for m in msgs2 if m[0] != "status"][:2]) + str(logs2[:3]))
+
+
+def air_by_content(b):
+    """(block, group in block) -> host time of its air, from the content (byte 1 = block mod 256, byte 3 = packet)."""
+    out = {}
+    for n, (_t, _m, pl) in b.groups.items():
+        r = np.frombuffer(pl, np.uint8).reshape(-1, 8, 188)[0]
+        out[(int(r[0, 1]), int(r[0, 3]) // 8, n)] = b.host_of(b.T0 + n * b.G)
+    return out
+
+
+a1, a2 = air_by_content(board), air_by_content(board2)
+k1 = {(k, j): t for (k, j, n), t in a1.items()}
+# the same content is sent again 256 blocks later (byte 1 = block mod 256): matched to the nearest air time
+diffs = []
+for (k, j, n), t in a2.items():
+    if (k, j) in k1:
+        cands = [tt for (kk, jj, _), tt in a1.items() if kk == k and jj == j and abs(tt - t) < 0.2]
+        if cands:
+            diffs.append(min((tt - t for tt in cands), key=abs))
+ds_us = np.abs(np.array(diffs)) * 1e6 if diffs else np.array([1e9])
+check("deux cartes : chaque groupe de la suiveuse à l'antenne avec le même groupe de la principale (< 300 µs) "
+      "malgré 100 ppm et une autre cadence", len(diffs) > 0.9 * len(board.groups) and np.percentile(ds_us, 99) < 300,
+      f"{len(diffs)} groupes comparés sur {len(board.groups)}, écart médian {np.median(ds_us):.0f} µs, "
+      f"99 % < {np.percentile(ds_us, 99):.0f} µs, max {ds_us.max():.0f} µs")
+nums = sorted(board2.groups)
+skips = sum(1 for x, y in zip(nums, nums[1:]) if y - x == 2)
+check("deux cartes : la dérive rattrapée par des numéros sautés (paquets nuls de son FPGA)",
+      skips >= 2, f"{skips} numéros sautés en {len(nums)} groupes ({NBLK2} blocs)")
+for b in (board, board2):
+    b.close()
+pk1.close()
+pk2.close()
+
 # ---------------------------------------------------------------- the whole CMTS on the simulated board
 import http.server                                     # noqa: E402
 import signal                                          # noqa: E402
@@ -224,15 +339,19 @@ import tempfile                                        # noqa: E402
 
 HTTP = 48080
 sets = []
-status_json = [b"ok"]                                 # /status: not JSON = the 7010 image (samples)
+status_json = [b"ok"]                                 # /status: not JSON = a board without upstream receiver
+status_json2 = [b"ok"]                                # (the second board's, on 127.0.0.2)
+sets2 = []
 
 
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        sets.append(self.path)
+        second = self.server.server_address[0] == "127.0.0.2"
+        (sets2 if second else sets).append(self.path)
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(status_json[0] if self.path.startswith("/status") else b"ok")
+        st = (status_json2 if second else status_json)[0]
+        self.wfile.write(st if self.path.startswith("/status") else b"ok")
 
     def log_message(self, *a):
         pass
@@ -245,15 +364,18 @@ env = dict(os.environ, SDR_CMTS_EDGEPHY_PORTS=",".join(map(str, PORTS + (HTTP,))
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-def run_cmts(seconds=10):
+def run_cmts(seconds=10, hosts="127.0.0.1", extra=("--ds-channels", "4")):
     with tempfile.TemporaryDirectory() as d:
         pr = subprocess.Popen([sys.executable, os.path.join(HERE, "..", "sdr_cmts.py"), "--sdr", "edgephy",
-                               "--edgephy-host", "127.0.0.1", "--ds-channels", "4", "--tap", "none",
+                               "--edgephy-host", hosts, *extra, "--tap", "none",
                                "--status-http", "none", "--no-performance", "--no-irq-herd", "--rt-prio", "0",
                                "--color", "never", "--log", "none", "--cpus", "all"],
                               cwd=d, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        time.sleep(seconds)
-        pr.send_signal(signal.SIGINT)
+        t_end = time.monotonic() + seconds
+        while time.monotonic() < t_end and pr.poll() is None:
+            time.sleep(0.1)
+        if pr.poll() is None:
+            pr.send_signal(signal.SIGINT)
         try:
             out, _ = pr.communicate(timeout=30)
         except subprocess.TimeoutExpired:
@@ -307,6 +429,45 @@ check("carte 7020 : chaque fenêtre arrive avant son heure sur l'horloge de la c
 check("carte 7020 : ni erreur ni trace, arrêt propre", "Traceback" not in out and "fatal" not in out.lower()
       and pr.returncode == 0, out[-600:] if "Traceback" in out else f"code {pr.returncode}")
 board.close()
+
+# ---------------------------------------------------------------- the whole CMTS on two boards
+# a 7020 (4 DS + the upstream) and a 7010 with 6 DS at 55.616 MS/s: 10 bonded channels from 306 MHz
+time.sleep(0.5)
+srv2 = http.server.HTTPServer(("127.0.0.2", HTTP), H)
+threading.Thread(target=srv2.serve_forever, daemon=True).start()
+sets.clear()
+status_json[0] = b'{"ds":{"slots":4},"board":{"id":"00:05:f7:00:00:01"},"us":{"present":1,"bursts":{"present":1}}}'
+status_json2[0] = b'{"ds":{"slots":6},"board":{"id":"00:05:f7:00:00:02"}}'
+board = Board()
+board.bursts = True
+board2 = Board(host="127.0.0.2", rate=8 * ep.SYMRATE, mask=0x3F, ppm=20.0)
+pr, out = run_cmts(9, "127.0.0.1,127.0.0.2", ("--ds-channels", "10", "--ds-layout", "up"))
+gs1, gs2 = sorted(board.groups), sorted(board2.groups)
+check("deux cartes, CMTS complet : 306-330 MHz sur la 7020 (avec le montant), 338-378 sur la 7010 (6 canaux, sans)",
+      any("freq=306000000" in x and "mask=15" in x and "us_gate=3" in x for x in sets)
+      and any("freq=338000000" in x and "mask=63" in x and "us_enable=0" in x for x in sets2),
+      f"{[x for x in sets if 'set' in x]} {[x for x in sets2 if 'set' in x]}")
+check("deux cartes, CMTS complet : les deux émettent en continu (la seconde à peine moins : démarrée après)",
+      len(gs1) > 0.8 * 8 * ep.FS / board.G and len(gs2) > 0.8 * len(gs1)
+      and gs1 == list(range(gs1[0], gs1[0] + len(gs1))) and all(y - x <= 2 for x, y in zip(gs2, gs2[1:])),
+      f"{len(gs1)} / {len(gs2)} groupes")
+check("deux cartes, CMTS complet : montant par la première carte seulement", board.ephm and not board2.ephm,
+      f"{len(board.ephm)} / {len(board2.ephm)} commandes")
+check("deux cartes, CMTS complet : ni erreur ni trace, arrêt propre", "Traceback" not in out and "fatal" not in out.lower()
+      and "[EDGEPHY2] émission calée sur la carte principale" in out and pr.returncode == 0,
+      out[-1500:] if "Traceback" in out or pr.returncode else "")
+board.close()
+board2.close()
+# the same board behind two addresses: refused before anything starts
+time.sleep(0.3)
+status_json2[0] = status_json[0]
+board, board2 = Board(), Board(host="127.0.0.2")
+pr, out = run_cmts(5, "127.0.0.1,127.0.0.2", ("--ds-channels", "8"))
+check("la même carte derrière deux adresses (même board.id) : refusé", pr.returncode not in (0, None)
+      and "même carte" in out, out[-300:])
+board.close()
+board2.close()
+srv2.shutdown()
 srv.shutdown()
 print("PASS" if ok_all else "FAIL")
 sys.exit(0 if ok_all else 1)

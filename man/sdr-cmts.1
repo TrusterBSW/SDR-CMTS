@@ -68,10 +68,10 @@ UHD receive frame size in bytes (UHD: 8176): half the USB transfers of the RX st
 the SDR: b210 (Ettus, UHD), bladerf (Nuand bladeRF 2.0 micro, libbladeRF; TX and RX at the same rate: up to 3 DS + the upstream at 27.8 MS/s; TX1 to the modem, RX1 upstream) or edgephy (an FPGA board over Ethernet doing J.83\-A itself: up to 4 adjacent DS + 1 US, \-\-edgephy\-host; cmts/edgephy.py; the Fishball 7020 image "cmts" also demodulates the upstream bursts, found from its /status: cmts/edge_upstream.py) (default: b210)
 .TP
 \fB\-\-edgephy\-host\fR \fIEDGEPHY_HOST\fR
-\-\-sdr edgephy: the board's address (UDP 1100\-1102, HTTP 8080)
+\-\-sdr edgephy: the board's address (UDP 1100\-1102, HTTP 8080); several boards: a,b,... (the first one primary: primary channel, SYNC/MAP, the upstream; the others add downstream channels, e.g. a Fishball 7020 then Fishball 7010s; channels split by what each board's /status says it can send)
 .TP
 \fB\-\-edgephy\-att\fR \fIEDGEPHY_ATT\fR
-\-\-sdr edgephy: TX attenuation to set on the board (dB, 0\-89.75); unset = left as it is: the board starts at 89.75, nothing on the coax until it is lowered
+\-\-sdr edgephy: TX attenuation to set on the board (dB, 0\-89.75), one for every board or one per board (a,b,...); unset = left as it is: the board starts at 89.75, nothing on the coax until it is lowered
 .TP
 \fB\-\-edgephy\-iface\fR \fIEDGEPHY_IFACE\fR
 \-\-sdr edgephy: network interface towards the board (e.g. enp4s0), when another link (Wi\-Fi) is on the same subnet
@@ -379,7 +379,7 @@ the radio was lost while running (SDR unplugged): the service starts it again 15
 the bench of the sdr\-cmts service
 .TP
 .I /usr/share/sdr\-cmts/configs/
-example bench files: b210.toml, 2xb210.toml, bladerf.toml, edgephy.toml (Fishball 7010), edgephy\-7020.toml
+example bench files: b210.toml, 2xb210.toml, bladerf.toml, edgephy.toml (Fishball 7010), edgephy\-7020.toml, edgephy\-multi.toml
 .TP
 .I /var/lib/sdr\-cmts/captures/
 logs and captures of the service

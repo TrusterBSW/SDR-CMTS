@@ -61,25 +61,28 @@ TS_LEN, GROUP = 188, 8
 SILENT_ATT = 89.75               # the board's attenuation at start: nothing on the coax
 
 
-def group_samples(qam):
-    """Samples of one J.83-A randomization group (8 TS packets, 204 bytes each after RS) at 6/symbol."""
-    return GROUP * 204 * 8 // {64: 6, 256: 8}[qam] * SPS
+SYMRATE = 6.952e6                # EuroDOCSIS downstream symbol rate
 
 
-def ds_plan(freqs, spacing=SPACING):
+def group_samples(qam, sps=SPS):
+    """Samples of one J.83-A randomization group (8 TS packets, 204 bytes each after RS) at sps per symbol."""
+    return GROUP * 204 * 8 // {64: 6, 256: 8}[qam] * sps
+
+
+def ds_plan(freqs, spacing=SPACING, nslots=SLOTS):
     """The board's channel layout for the CMTS's downstream frequencies (MAC order, primary
     first): (frequency of slot 0, slot of each channel, channel mask). The board's channels are
-    4 adjacent ones, FREQ + k x 8 MHz."""
-    if not freqs or len(freqs) > SLOTS:
-        raise ValueError(f"edge PHY : 1 à {SLOTS} canaux descendants ({len(freqs)} demandés)")
+    nslots adjacent ones (4 on the 7020; its /status says), FREQ + k x 8 MHz."""
+    if not freqs or len(freqs) > nslots:
+        raise ValueError(f"edge PHY : 1 à {nslots} canaux descendants par carte ({len(freqs)} demandés)")
     if abs(spacing - SPACING) > 1:
         raise ValueError("edge PHY : canaux espacés de 8 MHz uniquement (--ds-spacing 8e6)")
     f0 = min(freqs)
     slots = []
     for f in freqs:
         k = (f - f0) / SPACING
-        if abs(k - round(k)) > 1e-6 or round(k) >= SLOTS:
-            raise ValueError(f"edge PHY : {f / 1e6:.3f} MHz hors des 4 canaux contigus à partir de "
+        if abs(k - round(k)) > 1e-6 or round(k) >= nslots:
+            raise ValueError(f"edge PHY : {f / 1e6:.3f} MHz hors des {nslots} canaux contigus à partir de "
                              f"{f0 / 1e6:.3f} MHz")
         slots.append(int(round(k)))
     if len(set(slots)) != len(slots):
@@ -90,7 +93,7 @@ def ds_plan(freqs, spacing=SPACING):
 def pack_group(g, mask, by_slot):
     """One data datagram: group g, by_slot[s] = (8, 188) uint8 for each slot s of the mask."""
     parts = [struct.pack("<IQI", MAGIC_DATA, g, mask)]
-    for s in range(SLOTS):
+    for s in range(mask.bit_length()):
         if mask >> s & 1:
             parts.append(np.ascontiguousarray(by_slot[s], np.uint8).tobytes())
     return b"".join(parts)
@@ -188,16 +191,70 @@ def ports():
     return DATA_PORT, CTL_PORT, US_PORT, HTTP_PORT
 
 
-def board_kind(host, port=HTTP_PORT, timeout=3.0):
-    """'bursts': the board demodulates the upstream itself (7020 image "cmts": its /status has
-    us.bursts.present = 1); 'samples': it sends the upstream samples (7010 image "docsis", or a
-    /status that is not JSON). Raises OSError when the board does not answer."""
+def board_info(host, port=HTTP_PORT, timeout=3.0):
+    """What the board's /status says: kind 'bursts' (it demodulates the upstream itself: the 7020
+    image "cmts", us.bursts.present = 1) or 'ds-only' (a 7010, or a /status that is not JSON),
+    slots (downstream channels its image can send, ds.slots, 4 when not said), id (board.id: the
+    MAC address of its eth0, '' when not said). Raises OSError when the board does not answer."""
     st = status_text(host, port, timeout)
+    out = dict(kind="ds-only", slots=SLOTS, id="")
     if isinstance(st, dict):
         b = (st.get("us") or {}).get("bursts") or {}
         if isinstance(b, dict) and b.get("present"):
-            return "bursts"
-    return "samples"
+            out["kind"] = "bursts"
+        try:
+            out["slots"] = max(1, int((st.get("ds") or {}).get("slots", SLOTS)))
+        except (TypeError, ValueError, AttributeError):
+            pass
+        out["id"] = str((st.get("board") or {}).get("id", "") or "") if isinstance(st.get("board"), dict) else ""
+    return out
+
+
+def board_kind(host, port=HTTP_PORT, timeout=3.0):
+    return board_info(host, port, timeout)["kind"]
+
+
+class ClockShare:
+    """The primary board's schedule, for the other boards (shared memory, 6 doubles: a version
+    counter, odd while being written, then the primary's clock line (host time, its tick then,
+    ticks per host second), the tick of its block 0 on the air and the ticks of one block).
+    A follower reads it to put its block k on the air when the primary puts its own."""
+
+    def __init__(self, arr):
+        self.a = arr
+
+    def publish(self, ref_host, ref_tick, rate, air0, blk_ticks):
+        self.a[0] += 1
+        self.a[1], self.a[2], self.a[3], self.a[4], self.a[5] = ref_host, ref_tick, rate, air0, blk_ticks
+        self.a[0] += 1
+
+    def host_of_block(self, seq):
+        """Host time (perf_counter) at which the primary puts block seq on the air, or None."""
+        for _ in range(100):
+            v = self.a[0]
+            if v <= 0 or int(v) % 2:
+                time.sleep(0.0001)
+                continue
+            ref_host, ref_tick, rate, air0, blk = self.a[1], self.a[2], self.a[3], self.a[4], self.a[5]
+            if self.a[0] == v:
+                return ref_host + (air0 + seq * blk - ref_tick) / rate
+        return None
+
+
+def follow_step(n_ideal, next_n, hyst=0.75):
+    """A follower's first group number for a block: (number, action). n_ideal: where the
+    primary's schedule puts the block on this board (groups, fractional); next_n: the number
+    after the previous block's last group. action +1: one number skipped (its FPGA sends 8 null
+    packets there: the block later by one group), -1: one group to drop from the block (earlier
+    by one group), 0: none; 2: resynchronized (too far off, or the first block)."""
+    if next_n is None or abs(n_ideal - next_n) > 4:
+        return int(round(n_ideal)), 2
+    err = n_ideal - next_n
+    if err > hyst:
+        return next_n + 1, 1
+    if err < -hyst:
+        return next_n, -1
+    return next_n, 0
 
 
 def board_settings(p):
@@ -224,11 +281,22 @@ def describe(p, r):
                "atténuation laissée telle quelle (89,75 dB au démarrage de la carte : rien sur le câble)"))
 
 
-def edgephy_main(p, pk, q, stop_ev, log):
+def edgephy_main(p, pk, q, stop_ev, log, clock=None):
     """The radio process's loop with an edge PHY board (radio_main calls it, p["driver"] ==
     "edgephy"): same messages to the MAC process as with a B210 ('started', 'status', 'log',
-    'fatal'), 'started' with the time base of the board too. pk: the PacketRing of TS blocks."""
+    'fatal'), 'started' with the time base of the board too. pk: the PacketRing of TS blocks.
+
+    Several boards (sdr_cmts.py, --edgephy-host a,b,...): one radio process each. The primary
+    (p["follow"] false) carries the DOCSIS time base and publishes its schedule in `clock`
+    (ClockShare); a follower numbers its groups so that its block k goes on the air when the
+    primary's does, on its own clock (its own tick, T0, sample rate): a number skipped when it
+    would be more than 3/4 of a group early (its FPGA sends 8 null packets), a group dropped
+    from the block (the one with the most null packets) when as late. The offset between the
+    boards stays within ~180 us, far inside the modem's resequencing window."""
     host = p["ep_host"]
+    follow = bool(p.get("follow"))
+    tag = p.get("ep_tag", "EDGEPHY")
+    share = ClockShare(clock) if clock is not None else None
     ports = p.get("ep_ports", (DATA_PORT, CTL_PORT, US_PORT))
     mcr, t_start = p["mcr"], p["t_start"]
     lead_s = p.get("ep_lead_s", 0.015)        # groups handed over this long before their air time
@@ -236,7 +304,7 @@ def edgephy_main(p, pk, q, stop_ev, log):
     if p.get("ep_http", HTTP_PORT):
         try:
             ans = configure(host, board_settings(p), port=p.get("ep_http", HTTP_PORT))
-            log(f"[EDGEPHY] réglages envoyés à {host} : {ans.strip()[:200]}")
+            log(f"[{tag}] réglages envoyés à {host} : {ans.strip()[:200]}")
         except Exception as e:                 # noqa: BLE001 - reported to the main process
             q.put(("fatal", f"edge PHY {host} : réglage HTTP impossible ({e})"))
             return
@@ -253,10 +321,14 @@ def edgephy_main(p, pk, q, stop_ev, log):
         q.put(("fatal", f"edge PHY {host} : pas de réponse de contrôle (UDP {ports[1]}) ou cœur arrêté ; "
                         f"image edgephy chargée ? (sh /boot/bascule.sh edgephy)"))
         return
-    G = group_samples(p["qams"][0])
+    rate = float(r["sample_rate"])            # this board's ticks per second (a follower's may differ)
+    sps_b = int(round(rate / SYMRATE))
+    G = group_samples(p["qams"][0], sps_b)
     err = None
-    if abs(r["sample_rate"] - mcr) > 1:
+    if not follow and abs(rate - mcr) > 1:
         err = f"cadence {r['sample_rate']} au lieu de {mcr:.0f}"
+    elif abs(rate - sps_b * SYMRATE) > 1:
+        err = f"cadence {r['sample_rate']} : pas un nombre entier d'échantillons par symbole"
     elif r["samples_per_group"] != G:
         err = f"{r['samples_per_group']} éch./groupe au lieu de {G} (modulation ?)"
     elif r["qam"] not in (0, p["qams"][0]) or (r["mask"] and r["mask"] != p["ep_mask"]):
@@ -264,8 +336,8 @@ def edgephy_main(p, pk, q, stop_ev, log):
     if err:
         q.put(("fatal", f"edge PHY {host} : {err}"))
         return
-    log(f"[EDGEPHY] {describe(p, r)}")
-    log(f"[EDGEPHY] horloge : aller-retour {r['rtt'] * 1e3:.2f} ms, epoch {r['epoch']}, T0 {r['t0']}")
+    log(f"[{tag}] {describe(p, r)}")
+    log(f"[{tag}] horloge : aller-retour {r['rtt'] * 1e3:.2f} ms, epoch {r['epoch']}, T0 {r['t0']}")
     T0, epoch = r["t0"], r["epoch"]
     gpb = p["pk_shape"][1] // GROUP            # groups per MAC block
     by_ch = {s: i for i, s in enumerate(p["ep_slots"])}
@@ -273,24 +345,42 @@ def edgephy_main(p, pk, q, stop_ev, log):
     sd = bind_iface(socket.socket(socket.AF_INET, socket.SOCK_DGRAM), iface)
     sd.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 << 20)
     data_addr = (host, ports[0])
-    # time base: the MAC's block 0 = group n0, t_start ahead; device tick = board tick - base
-    now = time.perf_counter()
-    n0 = math.ceil((ctl.tick_at(now) + t_start * mcr - T0) / G)
-    air0 = T0 + n0 * G
-    tick0 = round(t_start * mcr)
-    base = air0 - tick0
     counters = dict(U=0, L=0, O=0, sent=0, skipped=0)
     st = dict(m_min=float("inf"), board=r)
+    fol = dict(err=0.0, ins=0, drop=0, resync=0, next=None, seq=None)     # (a follower's realignment)
+    if follow:
+        # a follower: the primary's schedule, once it has published it
+        t_end = time.monotonic() + 10
+        while share is None or share.host_of_block(0) is None:
+            if stop_ev.value or time.monotonic() > t_end:
+                q.put(("fatal", f"edge PHY {host} : pas d'horaire de la carte principale"))
+                return
+            time.sleep(0.01)
+        n0 = air0 = base = None
+        wall0 = time.time() + share.host_of_block(0) - time.perf_counter()
+        q.put(("started", wall0, None))
+        log(f"[{tag}] émission calée sur la carte principale, {gpb} groupes par bloc, avance {lead_s * 1e3:.0f} ms")
+    else:
+        # time base: the MAC's block 0 = group n0, t_start ahead; device tick = board tick - base
+        now = time.perf_counter()
+        n0 = math.ceil((ctl.tick_at(now) + t_start * mcr - T0) / G)
+        air0 = T0 + n0 * G
+        tick0 = round(t_start * mcr)
+        base = air0 - tick0
+        if share is not None:
+            share.publish(ctl.ref[0], ctl.ref[1], ctl.rate, air0, gpb * G)
+        wall0 = None
 
     def wall_of_air0():
         """Unix time of the board tick air0 (device tick tick0: TX sample 0), on its clock as fitted now."""
         return time.time() + (air0 - ctl.tick_at(time.perf_counter())) / mcr
 
-    wall0 = wall_of_air0()
-    q.put(("started", wall0, base))
-    rx_how = "démodulée par la carte (processus MAC)" if p.get("ep_us_freq") else "aucune"
-    log(f"[EDGEPHY] émission : bloc 0 = groupe {n0} (tick {air0}), {gpb} groupes par bloc, avance "
-        f"{lead_s * 1e3:.0f} ms ; réception montante {rx_how}")
+    if not follow:
+        wall0 = wall_of_air0()
+        q.put(("started", wall0, base))
+        rx_how = "démodulée par la carte (processus MAC)" if p.get("ep_us_freq") else "aucune"
+        log(f"[{tag}] émission : bloc 0 = groupe {n0} (tick {air0}), {gpb} groupes par bloc, avance "
+            f"{lead_s * 1e3:.0f} ms ; réception montante {rx_how}")
 
     def ctl_loop():
         nonlocal T0, epoch
@@ -300,7 +390,7 @@ def edgephy_main(p, pk, q, stop_ev, log):
             time.sleep(1.0)
             rr = ctl.fit(3)
             if rr is None:
-                log(f"[EDGEPHY] !! pas de réponse de contrôle de {host}")
+                log(f"[{tag}] !! pas de réponse de contrôle de {host}")
                 continue
             if rr["t0"] != T0 or rr["epoch"] != epoch:
                 q.put(("fatal", f"edge PHY {host} : le cœur a redémarré (epoch {epoch} -> {rr['epoch']}, nouveau T0) ; "
@@ -308,13 +398,17 @@ def edgephy_main(p, pk, q, stop_ev, log):
                 stop.set()
                 return
             st["board"] = rr
+            if share is not None and not follow:
+                share.publish(ctl.ref[0], ctl.ref[1], ctl.rate, air0, gpb * G)
             d = {k: rr[k] - prev[k] for k in ("fpga_nulls", "fpga_late", "rx_late", "dac_underflows")}
             counters["U"] += d["dac_underflows"]
             if (any(d.values()) and time.monotonic() - last_log > 5) or time.monotonic() - last_log > 300:
                 last_log = time.monotonic()
-                log(f"[EDGEPHY] carte : groupes nuls +{d['fpga_nulls']}, en retard +{d['fpga_late']} (FPGA) / "
+                log(f"[{tag}] carte : groupes nuls +{d['fpga_nulls']}, en retard +{d['fpga_late']} (FPGA) / "
                     f"+{d['rx_late']} (démon), sous-débits DAC +{d['dac_underflows']} ; aller-retour "
-                    f"{rr['rtt'] * 1e3:.2f} ms, dérive {(ctl.rate / mcr - 1) * 1e6:+.2f} ppm")
+                    f"{rr['rtt'] * 1e3:.2f} ms, dérive {(ctl.rate / rate - 1) * 1e6:+.2f} ppm"
+                    + (f" ; recalage sur la principale : écart {fol['err'] * G / rate * 1e6:+.0f} µs, groupes "
+                       f"+{fol['ins']} / -{fol['drop']}, resynchronisations {fol['resync']}" if follow else ""))
             prev = rr
 
     def watch_stop():
@@ -326,41 +420,71 @@ def edgephy_main(p, pk, q, stop_ev, log):
     for t in workers:
         t.start()
     t_status = time.monotonic()
-    g_s = G / mcr
+    g_s = G / rate                             # (the same on every board: 8 TS packets on the air)
+    if follow:
+        from cmts.radio import regroup
+
+    def follower_first(seq, blk):
+        """A follower: the block's first group number on this board, the block regrouped if need be."""
+        h = share.host_of_block(seq)
+        if h is None:
+            h = share.host_of_block(seq)                    # (the primary writing it: once more)
+        if h is None:
+            return None, blk
+        n_ideal = (ctl.tick_at(h) - T0) / G
+        nxt = fol["next"] if fol["seq"] is not None and seq == fol["seq"] + 1 else None
+        n_first, act = follow_step(n_ideal, nxt)
+        if act == -1 and blk.shape[1] >= 2 * GROUP:
+            blk = regroup(blk, -1)
+            fol["drop"] += 1
+        elif act == 1:
+            fol["ins"] += 1
+        elif act == 2:
+            fol["resync"] += 1
+        fol["err"] = n_ideal - n_first
+        fol["seq"], fol["next"] = seq, n_first + blk.shape[1] // GROUP
+        return n_first, blk
+
     try:
         while not stop.is_set():
             blk = pk.get()
             if blk is None:
                 continue
             seq = pk.last_seq
-            n_first = n0 + seq * gpb
+            if follow:
+                n_first, blk = follower_first(seq, blk)
+                if n_first is None:
+                    continue
+            else:
+                n_first = n0 + seq * gpb
+            ng = blk.shape[1] // GROUP
             air = T0 + n_first * G
-            wait = ctl.host_at(air - lead_s * mcr) - time.perf_counter()
+            wait = ctl.host_at(air - lead_s * rate) - time.perf_counter()
             if wait > 0:
                 if stop.wait(wait):
                     break
-            ahead = (air - ctl.tick_at(time.perf_counter())) / mcr
+            ahead = (air - ctl.tick_at(time.perf_counter())) / rate
             if ahead < 0:                      # late: the board would drop them (null groups)
-                counters["L"] += gpb
+                counters["L"] += ng
                 counters["skipped"] += 1
                 continue
             st["m_min"] = min(st["m_min"], ahead)
-            for j in range(gpb):
+            for j in range(ng):
                 by_slot = {s: blk[i, j * GROUP:(j + 1) * GROUP] for s, i in by_ch.items()}
                 sd.sendto(pack_group(n_first + j, mask, by_slot), data_addr)
-            counters["sent"] += gpb
+            counters["sent"] += ng
             if time.monotonic() - t_status > 1.0:
                 t_status = time.monotonic()
                 q.put(("status", dict(U=counters["U"], L=counters["L"], L_ms=counters["L"] * g_s * 1e3,
                                       O=counters["O"], gap_ms=0.0, margin_ms=st["m_min"] * 1e3,
-                                      wall0=wall_of_air0())))
+                                      **({} if follow else dict(wall0=wall_of_air0())))))
                 st["m_min"] = float("inf")
     finally:
         stop.set()
         for t in workers:
             t.join(1.0)
         if counters["L"]:
-            log(f"!! edge PHY : {counters['L']} groupes envoyés trop tard (~{counters['L'] * g_s * 1e3:.0f} ms de downstream)")
+            log(f"!! edge PHY {host} : {counters['L']} groupes envoyés trop tard (~{counters['L'] * g_s * 1e3:.0f} ms de downstream)")
         sd.close()
         ctl.close()
 

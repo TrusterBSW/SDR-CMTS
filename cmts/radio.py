@@ -418,7 +418,7 @@ def radio_main(p, pk_handle, ring_handle, q, stop_ev, origin=None, clock=None):
     if p.get("driver") == "edgephy":            # an FPGA board over Ethernet (cmts/edgephy.py)
         from cmts.edgephy import edgephy_main
         try:
-            edgephy_main(p, pk, q, stop_ev, log)   # (its upstream, if any, is the MAC process's: cmts/edge_upstream.py)
+            edgephy_main(p, pk, q, stop_ev, log, clock)   # (its upstream, if any: the MAC process, cmts/edge_upstream.py)
         finally:
             pk.close()
             if ring is not None:

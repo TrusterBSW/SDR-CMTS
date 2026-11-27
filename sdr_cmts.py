@@ -33,6 +33,7 @@ import atexit
 import collections
 import cProfile
 import glob
+import itertools
 import multiprocessing as mp
 import os
 import subprocess
@@ -192,33 +193,104 @@ def radio_groups(chans, nradios):
     return [order[r * n:(r + 1) * n] for r in range(nradios) if order[r * n:(r + 1) * n]]
 
 
-def edgephy_check(a):
-    """--sdr edgephy: what the board can carry (cmts/edgephy.py), checked before anything starts."""
-    if not a.edgephy_host:
-        sys.exit("--sdr edgephy : --edgephy-host (adresse de la carte) manquant")
-    if a.ds_radios > 1 or a.us_channels != 1:
-        sys.exit("--sdr edgephy : une carte, un canal montant (--us-channels 1, --ds-radios 1)")
+def board_groups(chans, slots):
+    """Bonded channels -> one list of indices into `chans` per edge PHY board (board order kept):
+    adjacent frequencies, at most slots[b] on board b, the primary channel (chans[0]) on board 0,
+    every board at least one channel. Among the ways to cut them, the one filling the boards most
+    evenly. ValueError when there is none."""
+    order = sorted(range(len(chans)), key=lambda i: chans[i][1])
+    kp, nb, n = order.index(0), len(slots), len(chans)
+    best = None
+    for perm in itertools.permutations(range(nb)):          # the boards from the lowest frequency up
+        for cuts in itertools.combinations(range(1, n), nb - 1):
+            bounds = (0,) + cuts + (n,)
+            seg = [order[bounds[i]:bounds[i + 1]] for i in range(nb)]
+            if any(len(seg[i]) > slots[perm[i]] for i in range(nb)):
+                continue
+            if perm[next(i for i in range(nb) if bounds[i] <= kp < bounds[i + 1])] != 0:
+                continue
+            score = max(len(seg[i]) / slots[perm[i]] for i in range(nb))
+            if best is None or score < best[0]:
+                out = [None] * nb
+                for i in range(nb):
+                    out[perm[i]] = seg[i]
+                best = (score, out)
+    if best is None:
+        raise ValueError(f"{n} canaux sur des cartes de {'/'.join(map(str, slots))} canaux contigus, le primaire sur "
+                         f"la première : aucun découpage (essayer --ds-layout up, ou moins de canaux)")
+    return best[1]
+
+
+def edgephy_hosts(a):
+    return [h.strip() for h in str(a.edgephy_host or "").split(",") if h.strip()]
+
+
+def edgephy_atts(a, n):
+    """--edgephy-att: one attenuation for every board, or one per board (a,b,...); None = left as it is."""
+    v = [x.strip() for x in str(a.edgephy_att).split(",")] if a.edgephy_att not in (None, "") else []
     try:
-        edgephy.ds_plan([f for _, f in ds_channels(a)], a.ds_spacing)
-    except ValueError as e:
-        sys.exit(f"--sdr edgephy : {e}")
+        atts = [float(x) if x not in ("", "none") else None for x in v]
+    except ValueError:
+        sys.exit(f"--edgephy-att : des nombres (dB), un pour toutes les cartes ou un par carte ({a.edgephy_att})")
+    if len(atts) == 1:
+        atts = atts * n
+    if atts and len(atts) != n:
+        sys.exit(f"--edgephy-att : {len(atts)} valeurs pour {n} cartes")
+    if any(x is not None and not 0 <= x <= edgephy.SILENT_ATT for x in atts):
+        sys.exit(f"--edgephy-att : entre 0 et {edgephy.SILENT_ATT} dB")
+    return atts or [None] * n
+
+
+def edgephy_check(a):
+    """--sdr edgephy: what the boards can carry (cmts/edgephy.py), checked before anything starts.
+    One board or several (--edgephy-host a,b,...): the first one is the primary (primary channel,
+    SYNC / MAP, the upstream if it demodulates it: the Fishball 7020 image "cmts"), the others add
+    downstream channels (a Fishball 7010: downstream only)."""
+    hosts = edgephy_hosts(a)
+    if not hosts:
+        sys.exit("--sdr edgephy : --edgephy-host (adresse de la carte) manquant")
+    if len(set(hosts)) != len(hosts):
+        sys.exit("--sdr edgephy : la même adresse deux fois dans --edgephy-host")
+    if a.us_channels != 1:
+        sys.exit("--sdr edgephy : un canal montant (--us-channels 1), celui de la première carte")
+    if a.ds_radios > 1 and a.ds_radios != len(hosts):
+        sys.exit(f"--sdr edgephy : --ds-radios {a.ds_radios} pour {len(hosts)} cartes (--edgephy-host) ; inutile ici")
+    a.ds_radios = len(hosts)
+    a.edgephy_atts = edgephy_atts(a, len(hosts))
     # its RX LO stops at 70 MHz and the channel must stay within ~17 MHz of it
     if not 53e6 <= a.us_freq <= 65e6:
         sys.exit(f"--sdr edgephy : canal montant entre 53 et 65 MHz (--us-freq {a.us_freq / 1e6:.2f} MHz)")
-    # which board: the 7020 image "cmts" demodulates the upstream itself (cmts/edge_upstream.py);
-    # any other (a 7010) is downstream only
-    a.edgephy_kind = "ds-only"
-    if a.edgephy_us and not a.sim:
-        http = edgephy.ports()[3]
-        try:
-            a.edgephy_kind = edgephy.board_kind(a.edgephy_host, http)
-        except OSError as e:
-            sys.exit(f"--sdr edgephy : pas de réponse HTTP de la carte {a.edgephy_host}:{http} ({e}) ; "
-                     f"image chargée ? (sh /boot/bascule.sh cmts)")
-        if a.edgephy_kind != "bursts":
-            a.edgephy_kind = "ds-only"
-            log(f"!! edge PHY {a.edgephy_host} : pas de récepteur de rafales montantes (pas l'image « cmts » du "
-                f"Fishball 7020) : descendant seul, aucun modem ne pourra se caler")
+    # each board's /status: the 7020 image "cmts" demodulates the upstream itself
+    # (cmts/edge_upstream.py), any other (a 7010) is downstream only; its downstream channels
+    a.edgephy_boards = []
+    http = edgephy.ports()[3]
+    for h in hosts:
+        info = dict(kind="ds-only", slots=edgephy.SLOTS, id="")
+        if not a.sim:
+            try:
+                info = edgephy.board_info(h, http)
+            except OSError as e:
+                sys.exit(f"--sdr edgephy : pas de réponse HTTP de la carte {h}:{http} ({e}) ; image chargée ? "
+                         f"(sh /boot/bascule.sh cmts sur un 7020, edgephy sur un 7010)")
+        a.edgephy_boards.append(dict(info, host=h))
+    ids = [b["id"] for b in a.edgephy_boards if b["id"]]
+    if len(set(ids)) != len(ids):
+        sys.exit("--sdr edgephy : deux adresses de --edgephy-host mènent à la même carte (même board.id dans "
+                 "/status : " + ", ".join(f"{b['host']} {b['id']}" for b in a.edgephy_boards) + ")")
+    try:
+        chans = ds_channels(a)
+        a.edgephy_groups = board_groups(chans, [b["slots"] for b in a.edgephy_boards])
+        for b, g in zip(a.edgephy_boards, a.edgephy_groups):
+            b["plan"] = edgephy.ds_plan([chans[i][1] for i in g], a.ds_spacing, b["slots"])
+    except ValueError as e:
+        sys.exit(f"--sdr edgephy : {e}")
+    a.edgephy_kind = a.edgephy_boards[0]["kind"] if a.edgephy_us else "ds-only"
+    if a.edgephy_us and not a.sim and a.edgephy_kind != "bursts":
+        log(f"!! edge PHY {hosts[0]} : pas de récepteur de rafales montantes (pas l'image « cmts » du Fishball 7020) : "
+            f"descendant seul, aucun modem ne pourra se caler")
+    for b in a.edgephy_boards[1:]:
+        if b["kind"] == "bursts":
+            log(f"edge PHY {b['host']} : son récepteur montant n'est pas utilisé (seul celui de la première carte l'est)")
     if a.edgephy_kind == "bursts" and abs(a.us_rate * US_SYM_UNIT - 5.12e6) > 1:
         sys.exit(f"--sdr edgephy : la carte ne démodule que 5,12 Msym/s (--us-rate 32, pas "
                  f"{a.us_rate * US_SYM_UNIT / 1e6:.2f} Msym/s)")
@@ -287,7 +359,7 @@ def build(a, log=print):
     if getattr(a, "edgephy_kind", None) == "bursts":
         # the board demodulates (Fishball 7020, image "cmts"): commands per MAP interval, frames back
         _, ctl_port, us_port, _ = edgephy.ports()
-        board = EdgeBoard(a.edgephy_host, ctl_port, us_port, iface=a.edgephy_iface or None)
+        board = EdgeBoard(edgephy_hosts(a)[0], ctl_port, us_port, iface=a.edgephy_iface or None)
         rx = EdgeUpstream(board, tb, mux.ms_counts, core.on_burst, symrate=symrate, im_slack_us=a.im_slack_us,
                           log=log)
     elif getattr(a, "sdr", "b210") == "edgephy":
@@ -1214,15 +1286,16 @@ def run_split(a, mux, core, rx, tb, mcr, decim, pcap, wall0, args, fs_tx, chans,
     t_start = 0.5
     blk_ms = a.block * 204 * 8 / (SYMRATE * mux.m) * 1e3
     nradios = max(1, int(getattr(a, "ds_radios", 1) or 1))
-    groups = radio_groups(chans, nradios)
+    groups = a.edgephy_groups if a.sdr == "edgephy" else radio_groups(chans, nradios)
     serials = [s.strip() for s in getattr(a, "radio_serials", "").split(",") if s.strip()]
-    if nradios > 1 and len(serials) < len(groups):
+    if nradios > 1 and len(serials) < len(groups) and a.sdr != "edgephy":
         log("!! --ds-radios > 1 sans --radio-serials pour chaque B210 : UHD choisira lui-même l'appareil de "
             "chaque radio (uhd_find_devices donne les numéros de série)")
     ctx = mp.get_context("spawn")
     origin = ctx.Value("d", 0.0) if len(groups) > 1 else None
     # the primary's clock against the host's, for the followers to realign on (cmts/radio.py)
-    clock = ctx.Array("d", 5, lock=False) if len(groups) > 1 else None
+    # (edge PHY boards: the primary's schedule, cmts/edgephy.py ClockShare)
+    clock = ctx.Array("d", 6 if a.sdr == "edgephy" else 5, lock=False) if len(groups) > 1 else None
     radios = []
     for r, g in enumerate(groups):
         fr = [chans[i][1] for i in g]
@@ -1244,18 +1317,24 @@ def run_split(a, mux, core, rx, tb, mcr, decim, pcap, wall0, args, fs_tx, chans,
                       tag="RADIO" if r == 0 else f"RADIO{r + 1}")
         if a.sdr == "edgephy":
             # the MAC order of the channels kept (block row i = channel g[i]); a deeper ring of
-            # TS blocks: no USB buffer behind it, the blocks wait here until their air time
-            f0, slots, mask = edgephy.ds_plan(fr)
-            params.update(ep_host=a.edgephy_host, ep_att=a.edgephy_att, ep_freq0=f0, ep_slots=slots,
-                          ep_mask=mask, ep_us_freq=a.us_freq if isinstance(rx, EdgeUpstream) else None,
-                          ep_iface=a.edgephy_iface or None, pk_shape=(len(g), a.block, 2 + a.tx_queue))
+            # TS blocks: no USB buffer behind it, the blocks wait here until their air time (a
+            # following board deeper still: its blocks are dropped, not waited for, when it is full)
+            b = a.edgephy_boards[r]
+            f0, slots, mask = b["plan"]
+            params.update(ep_host=b["host"], ep_att=a.edgephy_atts[r], ep_freq0=f0, ep_slots=slots, ep_mask=mask,
+                          ep_us_freq=a.us_freq if r == 0 and isinstance(rx, EdgeUpstream) else None,
+                          ep_iface=a.edgephy_iface or None, ep_tag="EDGEPHY" if r == 0 else f"EDGEPHY{r + 1}",
+                          pk_shape=(len(g), a.block, 2 + a.tx_queue + (6 if r else 0)))
             if os.environ.get("SDR_CMTS_EDGEPHY_PORTS"):    # (tests: data, control, upstream, HTTP)
                 ports = edgephy.ports()
                 params.update(ep_ports=tuple(ports[:3]), ep_http=ports[3])
         # 2 blocks of TS packets in flight, as the 2 blocks of symbols between encoder and shaper did
         radios.append(RadioProcess(params, rx.ring if r == 0 else None, len(g), a.block, params["pk_shape"][2], log,
                                    origin=origin, name="radio" if r == 0 else f"radio{r + 1}", clock=clock))
-        if len(groups) > 1:
+        if len(groups) > 1 and a.sdr == "edgephy":
+            log(f"[RADIO{r + 1}] edge PHY {a.edgephy_boards[r]['host']} : {len(g)} canaux "
+                + ", ".join(f"{f / 1e6:.0f}" for f in fr) + " MHz" + (" (primaire)" if r == 0 else ""))
+        elif len(groups) > 1:
             log(f"[RADIO{r + 1}] {len(g)} canaux " + ", ".join(f"{f / 1e6:.0f}" for f in fr)
                 + f" MHz, centre {center / 1e6:.0f} MHz" + (f", B210 {serials[r]}" if r < len(serials) else ""))
     radio = radios[0]
@@ -1816,10 +1895,14 @@ def parser():
                         "--edgephy-host; cmts/edgephy.py; the Fishball 7020 image \"cmts\" also demodulates the "
                         "upstream bursts, found from its /status: cmts/edge_upstream.py)")
     g.add_argument("--edgephy-host", default="",
-                   help="--sdr edgephy: the board's address (UDP 1100-1102, HTTP 8080)")
-    g.add_argument("--edgephy-att", type=float, default=None,
-                   help="--sdr edgephy: TX attenuation to set on the board (dB, 0-89.75); unset = left as it "
-                        "is: the board starts at 89.75, nothing on the coax until it is lowered")
+                   help="--sdr edgephy: the board's address (UDP 1100-1102, HTTP 8080); several boards: a,b,... "
+                        "(the first one primary: primary channel, SYNC/MAP, the upstream; the others add downstream "
+                        "channels, e.g. a Fishball 7020 then Fishball 7010s; channels split by what each board's "
+                        "/status says it can send)")
+    g.add_argument("--edgephy-att", default=None,
+                   help="--sdr edgephy: TX attenuation to set on the board (dB, 0-89.75), one for every board or one "
+                        "per board (a,b,...); unset = left as it is: the board starts at 89.75, nothing on the "
+                        "coax until it is lowered")
     g.add_argument("--edgephy-iface", default="",
                    help="--sdr edgephy: network interface towards the board (e.g. enp4s0), when another link "
                         "(Wi-Fi) is on the same subnet")
