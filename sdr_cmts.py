@@ -284,6 +284,14 @@ def edgephy_check(a):
             b["plan"] = edgephy.ds_plan([chans[i][1] for i in g], a.ds_spacing, b["slots"])
     except ValueError as e:
         sys.exit(f"--sdr edgephy : {e}")
+    for b, g in zip(a.edgephy_boards, a.edgephy_groups):
+        gps, fps, mbps = edgephy.ds_load(len(g), a.qam)
+        b["load"] = (fps, mbps)
+        if b["max_fps"] and fps > b["max_fps"]:
+            need, cap = f"{fps:,.0f}".replace(",", " "), f"{b['max_fps']:,}".replace(",", " ")
+            sys.exit(f"--sdr edgephy : {len(g)} DS en {a.qam}-QAM demandent à la carte {b['host']} {need} trames "
+                     f"Ethernet/s ({mbps:.0f} Mbit/s), elle en prend {cap} au plus (son /status) : ses groupes "
+                     f"partiraient en retard. Moins de canaux sur elle, ou --qam 64")
     a.edgephy_kind = a.edgephy_boards[0]["kind"] if a.edgephy_us else "ds-only"
     if a.edgephy_us and not a.sim and a.edgephy_kind != "bursts":
         log(f"!! edge PHY {hosts[0]} : pas de récepteur de rafales montantes (pas l'image « cmts » du Fishball 7020) : "
@@ -1332,8 +1340,10 @@ def run_split(a, mux, core, rx, tb, mcr, decim, pcap, wall0, args, fs_tx, chans,
         radios.append(RadioProcess(params, rx.ring if r == 0 else None, len(g), a.block, params["pk_shape"][2], log,
                                    origin=origin, name="radio" if r == 0 else f"radio{r + 1}", clock=clock))
         if len(groups) > 1 and a.sdr == "edgephy":
+            fps, mbps = a.edgephy_boards[r]["load"]
             log(f"[RADIO{r + 1}] edge PHY {a.edgephy_boards[r]['host']} : {len(g)} canaux "
-                + ", ".join(f"{f / 1e6:.0f}" for f in fr) + " MHz" + (" (primaire)" if r == 0 else ""))
+                + ", ".join(f"{f / 1e6:.0f}" for f in fr) + " MHz" + (" (primaire)" if r == 0 else "")
+                + f", {fps:.0f} trames/s ({mbps:.0f} Mbit/s)")
         elif len(groups) > 1:
             log(f"[RADIO{r + 1}] {len(g)} canaux " + ", ".join(f"{f / 1e6:.0f}" for f in fr)
                 + f" MHz, centre {center / 1e6:.0f} MHz" + (f", B210 {serials[r]}" if r < len(serials) else ""))

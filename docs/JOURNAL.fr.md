@@ -1185,3 +1185,14 @@ une suiveuse à 55,616 MS/s et 100 ppm d'écart : 34 072 groupes, 60 µs d'écar
 sautés en 8 s ; le CMTS entier sur un 7020 et un 7010 à 6 canaux (10 DS, 306-378 MHz) : les deux cartes en continu,
 le montant par la première seulement (`tests/test_edgephy.py`, `configs/edgephy-multi.toml`). Pas encore sur les
 cartes (T92).
+
+Deux limites des cartes vues par la session du 7010 (27/11/2026). Son ARM tient 6 DS en 64-QAM (231 Mbit/s), pas 5
+en 256-QAM (257 Mbit/s, 9,5 % de groupes en retard) ni 6 (308 Mbit/s, démon tombé) : la limite est vers 23 000 trames
+Ethernet/s. Recalculé côté CMTS, c'est exactement le nombre de fragments IP : un datagramme par groupe de 16 + 1504 ×
+canaux octets, en fragments de 1480, soit 21 300 trames/s pour 4 DS en 256-QAM, 25 560 pour 5, 29 820 pour 6, 22 360
+pour 6 DS en 64-QAM. `edgephy.ds_load` l'affiche par carte au démarrage, et une carte qui annonce sa limite dans
+`/status` (`ds.max_frames_per_s`, demandé aux deux sessions des cartes) est refusée au-delà : un démon qui tombe laisse
+la carte muette jusqu'à son redémarrage. C'est le second défaut : un démon relancé sans redémarrage de la carte ne
+reprend jamais le flux (son DMA d'émission se bloque dès les premières données). Le CMTS le voit dans les compteurs
+de contrôle (groupes envoyés à temps, mais 90 % ou plus de groupes nuls encodés pendant 3 s) et s'arrête en disant de
+redémarrer la carte, au lieu d'émettre dans le vide.

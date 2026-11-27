@@ -59,6 +59,7 @@ SPS = 6
 US_DECIM = 4                     # the board's upstream DDC (41.712 -> 10.428 MS/s)
 TS_LEN, GROUP = 188, 8
 SILENT_ATT = 89.75               # the board's attenuation at start: nothing on the coax
+MUTE_S = 3                       # seconds of null groups only, the groups sent in time: TX DMA stuck
 
 
 SYMRATE = 6.952e6                # EuroDOCSIS downstream symbol rate
@@ -88,6 +89,18 @@ def ds_plan(freqs, spacing=SPACING, nslots=SLOTS):
     if len(set(slots)) != len(slots):
         raise ValueError("edge PHY : deux canaux sur la même fréquence")
     return f0, slots, sum(1 << s for s in slots)
+
+
+def ds_load(nch, qam, mtu=1500):
+    """What the downstream costs a board: (groups/s, Ethernet frames/s, Mbit/s). One datagram per
+    group (16 + 8 x 188 bytes per channel), cut into IP fragments of mtu - 20 bytes. The ARM of a
+    7010 stops near 23,000 frames/s, whatever their size (its session, 2026-11-27: 6 DS in
+    64-QAM, 22,400 frames/s, pass; 5 DS in 256-QAM, 25,600, 9.5 % of the groups late; 6 DS in
+    256-QAM, 29,800, its daemon fell): the frames count, not the bytes."""
+    gps = SYMRATE * {64: 6, 256: 8}[qam] / (GROUP * 204 * 8)
+    size = 16 + GROUP * TS_LEN * nch + 8                    # (+ the UDP header)
+    frames = -(-size // (mtu - 20))
+    return gps, gps * frames, gps * size * 8 / 1e6
 
 
 def pack_group(g, mask, by_slot):
@@ -195,9 +208,10 @@ def board_info(host, port=HTTP_PORT, timeout=3.0):
     """What the board's /status says: kind 'bursts' (it demodulates the upstream itself: the 7020
     image "cmts", us.bursts.present = 1) or 'ds-only' (a 7010, or a /status that is not JSON),
     slots (downstream channels its image can send, ds.slots, 4 when not said), id (board.id: the
-    MAC address of its eth0, '' when not said). Raises OSError when the board does not answer."""
+    MAC address of its eth0, '' when not said), max_fps (ds.max_frames_per_s: the Ethernet frames
+    its daemon can take, None when not said). Raises OSError when the board does not answer."""
     st = status_text(host, port, timeout)
-    out = dict(kind="ds-only", slots=SLOTS, id="")
+    out = dict(kind="ds-only", slots=SLOTS, id="", max_fps=None)
     if isinstance(st, dict):
         b = (st.get("us") or {}).get("bursts") or {}
         if isinstance(b, dict) and b.get("present"):
@@ -207,6 +221,11 @@ def board_info(host, port=HTTP_PORT, timeout=3.0):
         except (TypeError, ValueError, AttributeError):
             pass
         out["id"] = str((st.get("board") or {}).get("id", "") or "") if isinstance(st.get("board"), dict) else ""
+        try:
+            v = (st.get("ds") or {}).get("max_frames_per_s")
+            out["max_fps"] = int(v) if v else None
+        except (TypeError, ValueError, AttributeError):
+            pass
     return out
 
 
@@ -386,6 +405,7 @@ def edgephy_main(p, pk, q, stop_ev, log, clock=None):
         nonlocal T0, epoch
         last_log = time.monotonic()
         prev = dict(r)
+        sent_prev, mute_s = counters["sent"], 0
         while not stop.is_set():
             time.sleep(1.0)
             rr = ctl.fit(3)
@@ -402,6 +422,22 @@ def edgephy_main(p, pk, q, stop_ev, log, clock=None):
                 share.publish(ctl.ref[0], ctl.ref[1], ctl.rate, air0, gpb * G)
             d = {k: rr[k] - prev[k] for k in ("fpga_nulls", "fpga_late", "rx_late", "dac_underflows")}
             counters["U"] += d["dac_underflows"]
+            # groups handed over in time, but the board's core encoding only null groups: its TX DMA
+            # stuck. A daemon started again without the board being restarted (S99 after a crash,
+            # a restart) never takes the stream again (sessions of the 7010 / 7020, 2026-11-27):
+            # said plainly instead of waiting on a silent coax
+            d_groups, d_sent = rr["groups"] - prev["groups"], counters["sent"] - sent_prev
+            sent_prev = counters["sent"]
+            if d_groups > 0 and d_sent >= d_groups // 2 and d["fpga_nulls"] >= 0.9 * d_groups:
+                mute_s += 1
+            else:
+                mute_s = 0
+            if mute_s >= MUTE_S:
+                q.put(("fatal", f"edge PHY {host} : la carte reçoit les groupes mais n'émet que des paquets nuls depuis "
+                                f"{mute_s} s ({d['fpga_nulls']} nuls sur {d_groups} groupes) : DMA d'émission bloqué, "
+                                f"démon relancé sans redémarrage de la carte ? Redémarrer la carte (reboot)"))
+                stop.set()
+                return
             if (any(d.values()) and time.monotonic() - last_log > 5) or time.monotonic() - last_log > 300:
                 last_log = time.monotonic()
                 log(f"[{tag}] carte : groupes nuls +{d['fpga_nulls']}, en retard +{d['fpga_late']} (FPGA) / "
