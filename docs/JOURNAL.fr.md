@@ -1196,3 +1196,24 @@ la carte muette jusqu'à son redémarrage. C'est le second défaut : un démon r
 reprend jamais le flux (son DMA d'émission se bloque dès les premières données). Le CMTS le voit dans les compteurs
 de contrôle (groupes envoyés à temps, mais 90 % ou plus de groupes nuls encodés pendant 3 s) et s'arrête en disant de
 redémarrer la carte, au lieu d'émettre dans le vide.
+
+Cartes edge PHY derrière une B210, et relance des suiveuses (27/11/2026). Demande de l'utilisateur : une B210
+principale et un 7010 (ou un 7020 montant coupé) en suiveuse pour plus de DS, et une suiveuse qui revient seule.
+Les deux chemins de suiveuses faisaient déjà la même chose chacun dans son format ; ils n'en ont plus qu'un
+(`cmts/radio.py` ClockShare) : la principale publie sa droite d'horloge contre celle de l'hôte, l'instant de son
+bloc 0 et la durée d'un bloc, dans ses unités (ticks pour une carte, secondes de l'appareil pour une B210), et toute
+suiveuse ne lit que l'heure de l'hôte où la principale émet le bloc k. Une B210 principale publie d'abord une droite
+à la cadence nominale, dès sa première lecture d'heure (quelques ppm : des microsecondes avant que sa droite ait ses
+10 points), pour qu'une carte puisse la suivre tout de suite. `--sdr b210 --edgephy-host ...` met les cartes
+derrière les B210 : la B210 garde le canal primaire, SYNC/MAP et son montant ; les canaux sont répartis en laissant le
+moins possible aux B210 (chacun coûte au PC une part de cœur et de l'USB, celui d'une carte presque rien), une carte
+n'en prenant pas plus que son `ds.max_frames_per_s` ne le permet à la modulation choisie (pour les cartes seules
+aussi : le refus dit alors pourquoi). En simulation, B210 à −10 ppm et carte à +20 ppm : 58 µs d'écart médian,
+165 µs au plus (`tests/test_edge_follow.py`, `configs/b210-edgephy.toml`). Une suiveuse qui s'arrête (cœur de la
+carte redémarré avec un nouveau T0, 10 s sans réponse de contrôle, DMA bloqué, B210 débranchée) n'est plus perdue
+jusqu'au prochain démarrage du CMTS : la MAC la relance après 2 s, puis 5, 10, 20, 30 et toutes les 60 s, avec un
+nouvel anneau de blocs ; elle règle de nouveau la carte (même atténuation) et se recale sur la principale. La
+principale, elle, porte le temps DOCSIS : sa perte arrête toujours le CMTS (relancé par systemd). Correction signalée
+par les sessions des cartes : 10.5.1.96 est le 7010 ; le 7020, pas encore démarré sur l'image « cmts », a une
+adresse à remplir dans `configs/edgephy-7020.toml` et `configs/edgephy-multi.toml`. Rien encore sur les cartes
+réelles (T93, T94).

@@ -45,6 +45,8 @@ import urllib.request
 
 import numpy as np
 
+from cmts.radio import ClockShare  # noqa: F401 - the primary's schedule (also a B210's, run_split)
+
 MAGIC_DATA = 0x31485045          # "EPH1"
 MAGIC_QUERY = 0x51485045         # "EPHQ"
 MAGIC_REPLY = 0x52485045         # "EPHR"
@@ -60,6 +62,7 @@ US_DECIM = 4                     # the board's upstream DDC (41.712 -> 10.428 MS
 TS_LEN, GROUP = 188, 8
 SILENT_ATT = 89.75               # the board's attenuation at start: nothing on the coax
 MUTE_S = 3                       # seconds of null groups only, the groups sent in time: TX DMA stuck
+SILENT_S = 10                    # a follower without control replies that long: given up (then started again)
 
 
 SYMRATE = 6.952e6                # EuroDOCSIS downstream symbol rate
@@ -233,33 +236,6 @@ def board_kind(host, port=HTTP_PORT, timeout=3.0):
     return board_info(host, port, timeout)["kind"]
 
 
-class ClockShare:
-    """The primary board's schedule, for the other boards (shared memory, 6 doubles: a version
-    counter, odd while being written, then the primary's clock line (host time, its tick then,
-    ticks per host second), the tick of its block 0 on the air and the ticks of one block).
-    A follower reads it to put its block k on the air when the primary puts its own."""
-
-    def __init__(self, arr):
-        self.a = arr
-
-    def publish(self, ref_host, ref_tick, rate, air0, blk_ticks):
-        self.a[0] += 1
-        self.a[1], self.a[2], self.a[3], self.a[4], self.a[5] = ref_host, ref_tick, rate, air0, blk_ticks
-        self.a[0] += 1
-
-    def host_of_block(self, seq):
-        """Host time (perf_counter) at which the primary puts block seq on the air, or None."""
-        for _ in range(100):
-            v = self.a[0]
-            if v <= 0 or int(v) % 2:
-                time.sleep(0.0001)
-                continue
-            ref_host, ref_tick, rate, air0, blk = self.a[1], self.a[2], self.a[3], self.a[4], self.a[5]
-            if self.a[0] == v:
-                return ref_host + (air0 + seq * blk - ref_tick) / rate
-        return None
-
-
 def follow_step(n_ideal, next_n, hyst=0.75):
     """A follower's first group number for a block: (number, action). n_ideal: where the
     primary's schedule puts the block on this board (groups, fractional); next_n: the number
@@ -406,15 +382,25 @@ def edgephy_main(p, pk, q, stop_ev, log, clock=None):
         last_log = time.monotonic()
         prev = dict(r)
         sent_prev, mute_s = counters["sent"], 0
+        t_reply = time.monotonic()
         while not stop.is_set():
             time.sleep(1.0)
             rr = ctl.fit(3)
             if rr is None:
                 log(f"[{tag}] !! pas de réponse de contrôle de {host}")
+                if follow and time.monotonic() - t_reply > SILENT_S:
+                    # (rebooted or unplugged: its process stops, the MAC starts it again, sdr_cmts.py)
+                    q.put(("fatal", f"edge PHY {host} : muette depuis {time.monotonic() - t_reply:.0f} s"))
+                    stop.set()
+                    return
                 continue
+            t_reply = time.monotonic()
             if rr["t0"] != T0 or rr["epoch"] != epoch:
+                # the primary carries the DOCSIS time: it cannot follow, the CMTS starts again; a
+                # follower only has to be set up again on the primary's schedule (sdr_cmts.py)
                 q.put(("fatal", f"edge PHY {host} : le cœur a redémarré (epoch {epoch} -> {rr['epoch']}, nouveau T0) ; "
-                                f"le temps DOCSIS ne peut pas suivre, redémarrage du CMTS"))
+                                + ("la suiveuse est relancée" if follow
+                                   else "le temps DOCSIS ne peut pas suivre, redémarrage du CMTS")))
                 stop.set()
                 return
             st["board"] = rr

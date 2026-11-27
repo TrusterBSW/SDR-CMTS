@@ -9,7 +9,7 @@
 
 [radio]
 sdr = "edgephy"
-edgephy_host = "10.5.1.96"
+edgephy_host = "7020.a.remplir"  # the 7020's address, to fill in (10.5.1.96 is the 7010)
 # edgephy_att = 40          # TX attenuation (dB); unset = left as it is on the board
 # edgephy_iface = "enp4s0"  # when another link (Wi-Fi) is on the board's subnet
 

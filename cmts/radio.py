@@ -91,6 +91,43 @@ class ClockFit:
             self.model = (float(a[-1, 0]), float(c), float(k))
 
 
+class ClockShare:
+    """The primary radio's schedule, for the followers (shared memory, 6 doubles: a version
+    counter, odd while being written, then the primary's clock line (host time, its own time
+    then, its time units per host second), the time of its block 0 on the air and the duration
+    of one block, in the same units: ticks for an edge PHY board, device seconds for a B210).
+    Every kind of follower (a B210, an edge PHY board) reads only host_of_block: the host time at
+    which the primary puts block seq on the air; a B210 primary can so lead edge PHY boards."""
+
+    def __init__(self, arr):
+        self.a = arr
+
+    def publish(self, ref_host, ref_tick, rate, air0, blk_ticks):
+        self.a[0] += 1
+        self.a[1], self.a[2], self.a[3], self.a[4], self.a[5] = ref_host, ref_tick, rate, air0, blk_ticks
+        self.a[0] += 1
+
+    def line(self):
+        """(ref_host, ref_tick, rate, air0, blk) as last published, or None."""
+        for _ in range(100):
+            v = self.a[0]
+            if v <= 0 or int(v) % 2:
+                time.sleep(0.0001)
+                continue
+            out = (self.a[1], self.a[2], self.a[3], self.a[4], self.a[5])
+            if self.a[0] == v:
+                return out
+        return None
+
+    def host_of_block(self, seq):
+        """Host time (perf_counter) at which the primary puts block seq on the air, or None."""
+        ln = self.line()
+        if ln is None:
+            return None
+        ref_host, ref_tick, rate, air0, blk = ln
+        return ref_host + (air0 + seq * blk - ref_tick) / rate
+
+
 def follower_time(primary, follower, t_primary):
     """The time of the follower's device clock when the primary's reads t_primary (models of
     ClockFit), through the host clock."""
@@ -196,6 +233,7 @@ class RadioProcess:
 
     def __init__(self, params, sample_ring, nch, block, slots, log, origin=None, name="radio", clock=None):
         self._ctx = mp.get_context("spawn")      # no fork of a process holding the GIL's threads
+        self._new = (params, sample_ring, nch, block, slots, log, origin, name, clock)   # (respawn)
         self.name = name
         self._origin = origin                  # shared Value: host time of the primary's device time 0
         self._clock = clock                    # shared Array: the primary's ClockFit model (see radio_main)
@@ -220,6 +258,12 @@ class RadioProcess:
         sr = sample_ring
         self._ring = (sr.shm.name, sr.ctl_shm.name, sr.buf.size, sr.fs, sr.decim) if sr is not None else None
         self._proc = None
+
+    def respawn(self):
+        """A new RadioProcess with the same parameters, not started (a follower started again,
+        sdr_cmts.py keep_followers): its own ring of blocks, its counters from zero."""
+        params, ring, nch, block, slots, log, origin, name, clock = self._new
+        return RadioProcess(params, ring, nch, block, slots, log, origin=origin, name=name, clock=clock)
 
     def start(self):
         self._proc = self._ctx.Process(target=radio_main, name=self.name,
@@ -388,8 +432,8 @@ class TxChain:
 def radio_main(p, pk_handle, ring_handle, q, stop_ev, origin=None, clock=None):
     """The radio process: see the module docstring. p: dict built by sdr_cmts.py. origin: shared
     Value (host time of the primary device's time 0), set by the primary, read by a follower.
-    clock: shared Array (host ref, device time, rate, valid, samples of the primary's block 0 past
-    seq * block), the primary's ClockFit model, published by the primary, read by a follower."""
+    clock: shared Array of 6 (ClockShare): the primary's schedule, published by the primary (its
+    ClockFit line, the device time of its block 0, the duration of a block), read by a follower."""
     import faulthandler
     import signal
 
@@ -456,14 +500,19 @@ def radio_main(p, pk_handle, ring_handle, q, stop_ev, origin=None, clock=None):
     adj = [0]                          # follower: samples its blocks are moved by (groups inserted - dropped)
     regr = dict(ins=0, drop=0, err=None, t_log=time.monotonic() + 30)
     regroup_on = follow and clock is not None and not p["tx_untimed"]
+    share = ClockShare(clock) if clock is not None else None
 
     def realign(seq, blk):
         """Follower: the block with a group of null packets more or less when the primary's clock
         says it would go out more than 3/4 of a group early or late (module docstring)."""
-        if not regroup_on or clock[3] <= 0 or fit.model is None:
+        if not regroup_on or fit.model is None:
             return blk
-        primary = (clock[0], clock[1], clock[2])
-        want = follower_time(primary, fit.model, p["t_start"] + (seq * n_nom + clock[4]) / fs_tx)
+        ln = share.line()
+        h = share.host_of_block(seq) if ln is not None else None
+        if h is None:
+            return blk
+        hf, df, kf = fit.model
+        want = df + kf * (h - hf)                  # (follower_time, through the shared schedule)
         err = want - (p["t_start"] + (seq * n_nom + adj[0]) / fs_tx)
         regr["err"] = err
         act = group_action(err, g_samples / fs_tx)
@@ -474,7 +523,7 @@ def radio_main(p, pk_handle, ring_handle, q, stop_ev, origin=None, clock=None):
         if time.monotonic() > regr["t_log"]:
             regr["t_log"] = time.monotonic() + 60
             log(f"[{tag}] recalage sur la principale : écart {err * 1e6:+.0f} µs, dérive "
-                f"{(fit.model[2] / clock[2] - 1) * 1e6:+.3f} ppm, groupes +{regr['ins']} / -{regr['drop']} "
+                f"{(fit.model[2] / ln[2] - 1) * 1e6:+.3f} ppm, groupes +{regr['ins']} / -{regr['drop']} "
                 f"(décalage cumulé {adj[0] / fs_tx * 1e3:+.2f} ms)")
         return blk
 
@@ -640,10 +689,12 @@ def radio_main(p, pk_handle, ring_handle, q, stop_ev, origin=None, clock=None):
                     sync = ((p0 + now_p) / 2, t_dev)
                     if now_p - p0 < 1e-3:      # (the USB round trip is the reading's uncertainty)
                         fit.add(*sync)
-                        if clock is not None and not follow and fit.model is not None:
-                            clock[0], clock[1], clock[2] = fit.model
-                            clock[4] = p_off
-                            clock[3] = 1.0
+                        if share is not None and not follow:
+                            # the schedule for the followers, in device seconds; before the line has
+                            # its 10 readings, this one at the nominal rate (a few ppm: microseconds
+                            # in those seconds), for an edge PHY follower to start at once
+                            share.publish(*(fit.model or (sync[0], sync[1], 1.0)),
+                                          t_start + p_off / fs_tx, n_nom / fs_tx)
             if sync[0] > 0:
                 m_min = min(m_min, t_start + n_sent[0] / fs_tx - (sync[1] + now_p - sync[0]))
             if time.time() - t_last > 1.0:

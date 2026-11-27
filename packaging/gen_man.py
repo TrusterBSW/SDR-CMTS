@@ -143,7 +143,7 @@ def main():
         w(f".TP\n.B {code}\n{esc(what)}\n")
     w(".SH FILES\n")
     for path, what in (("/etc/sdr-cmts/sdr-cmts.toml", "the bench of the sdr-cmts service"),
-                       ("/usr/share/sdr-cmts/configs/", "example bench files: b210.toml, 2xb210.toml, bladerf.toml, edgephy.toml (Fishball 7010), edgephy-7020.toml, edgephy-multi.toml"),
+                       ("/usr/share/sdr-cmts/configs/", "example bench files: b210.toml, 2xb210.toml, bladerf.toml, edgephy.toml (Fishball 7010), edgephy-7020.toml, edgephy-multi.toml, b210-edgephy.toml (B210 + 7010)"),
                        ("/var/lib/sdr-cmts/captures/", "logs and captures of the service"),
                        ("/etc/security/limits.d/99-sdr-cmts.conf", "real-time priority for the usrp group"),
                        ("/usr/lib/sdr-cmts/tools/bladerf_check.py", "checks a bladeRF before use"),

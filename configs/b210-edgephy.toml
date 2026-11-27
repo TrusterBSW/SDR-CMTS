@@ -1,0 +1,36 @@
+# A B210 and a Fishball 7010 edge PHY adding downstream channels (cheap DS capacity): the B210
+# keeps the primary channel, SYNC / MAP and the upstream (its RX, as configs/b210.toml); the board
+# is downstream only, its blocks on the air with the B210's on its own clock (cmts/radio.py
+# ClockShare, within a few hundred microseconds, far inside the modem's 10 ms resequencing
+# window). As few channels are left on the B210 as the boards allow (each one costs the PC a
+# share of a core and USB bandwidth). A 7020 can follow too, its upstream then unused. A board
+# that stops (rebooted, silent, its core restarted) is started again, its channels missing
+# meanwhile; the B210 is the primary: losing it stops the CMTS (systemd starts it again).
+#   python3 sdr_cmts.py --all-in-one --config configs/b210-edgephy.toml
+# The board starts silent (attenuation 89.75 dB): set edgephy_att only on a closed coax, never on
+# a live operator network.
+
+[radio]
+sdr = "b210"
+args = "type=b200"
+edgephy_host = "10.5.1.96"  # the 7010 (several: a list)
+# edgephy_att = 40          # TX attenuation of the board (dB); unset = left as it is
+# edgephy_iface = "enp4s0"  # when another link (Wi-Fi) is on the board's subnet
+
+[downstream]
+freq = 306e6                # primary, on the B210
+ds_channels = 6             # 306-314 on the B210, 322-346 on the 7010
+ds_layout = "up"
+qam = 256                   # a 7010 with 6 slots: 64-QAM (its ~23,000 Ethernet frames/s)
+
+[upstream]
+us_channels = 2             # on the B210, as configs/b210.toml
+us_target = -20
+
+[provisioning]
+dns = "1.1.1.1"
+max_cpe = 16
+us_buffer = 131072
+
+[host]
+cpus = "auto"

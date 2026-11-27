@@ -237,7 +237,7 @@ journalctl -u sdr-cmts -f                 # sa console
 | MAC | enregistrement DOCSIS 1.1 à 3.0, MDD, RCC, DSID, mode multi-canal MTC, CM-STATUS |
 | USRP B210 | UHD 4.3 à 4.9 ; jusqu'à 6 DS + 2 US sur un seul ; deux B210 se partagent le descendant |
 | bladeRF 2.0 micro | libbladeRF, 3 DS + 1 US ; choix et limites dans [`docs/BLADERF.fr.md`](docs/BLADERF.fr.md) |
-| Edge PHY (en cours) | une carte FPGA sur Ethernet qui fait elle-même le J.83-A, `--sdr edgephy` : l'image « cmts » du Fishball 7020, 4 DS + 1 US démodulé jusqu'aux trames MAC dans son FPGA (`configs/edgephy-7020.toml`) ; un Fishball 7010, 4 DS seulement (`configs/edgephy.toml`) ; plusieurs cartes agrégées, par ex. un 7020 + des 7010 pour de la capacité descendante bon marché (`configs/edgephy-multi.toml`) ; testé contre des cartes simulées seulement |
+| Edge PHY (en cours) | une carte FPGA sur Ethernet qui fait elle-même le J.83-A, `--sdr edgephy` : l'image « cmts » du Fishball 7020, 4 DS + 1 US démodulé jusqu'aux trames MAC dans son FPGA (`configs/edgephy-7020.toml`) ; un Fishball 7010, 4 DS seulement (`configs/edgephy.toml`) ; plusieurs cartes agrégées, par ex. un 7020 + des 7010 pour de la capacité descendante bon marché (`configs/edgephy-multi.toml`) ; des cartes derrière une B210 aussi, la B210 gardant le primaire et le montant (`--sdr b210 --edgephy-host`, `configs/b210-edgephy.toml`) ; une carte suiveuse qui s'arrête est relancée ; testé contre des cartes simulées seulement |
 | Non implémenté | DOCSIS nord-américain (annexe B), DOCSIS 3.1 (OFDM), chiffrement BPI+ |
 
 ## Mesures

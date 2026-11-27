@@ -181,7 +181,10 @@ def synth_threads(a, nr):
 
 
 def radio_channels(a):
-    """Downstream channels per B210: the largest share of --ds-channels over --ds-radios."""
+    """Downstream channels per B210: the largest share of --ds-channels over --ds-radios (edge
+    PHY boards behind the B210s, --edgephy-host: the largest share the B210s keep)."""
+    if getattr(a, "usb_channels", None):
+        return a.usb_channels
     return -(-a.ds_channels // max(1, int(getattr(a, "ds_radios", 1) or 1)))
 
 
@@ -193,11 +196,14 @@ def radio_groups(chans, nradios):
     return [order[r * n:(r + 1) * n] for r in range(nradios) if order[r * n:(r + 1) * n]]
 
 
-def board_groups(chans, slots):
+def board_groups(chans, slots, usb=0, why=""):
     """Bonded channels -> one list of indices into `chans` per edge PHY board (board order kept):
     adjacent frequencies, at most slots[b] on board b, the primary channel (chans[0]) on board 0,
     every board at least one channel. Among the ways to cut them, the one filling the boards most
-    evenly. ValueError when there is none."""
+    evenly. usb: the first `usb` radios are B210s (a CMTS with edge PHY boards behind its B210s):
+    as few channels on them as the boards allow first (each one costs the host a share of a core
+    and USB bandwidth, a board's costs nearly nothing), then the most even. ValueError when there
+    is none (why: added to its text)."""
     order = sorted(range(len(chans)), key=lambda i: chans[i][1])
     kp, nb, n = order.index(0), len(slots), len(chans)
     best = None
@@ -209,20 +215,21 @@ def board_groups(chans, slots):
                 continue
             if perm[next(i for i in range(nb) if bounds[i] <= kp < bounds[i + 1])] != 0:
                 continue
-            score = max(len(seg[i]) / slots[perm[i]] for i in range(nb))
+            score = (max([len(seg[i]) for i in range(nb) if perm[i] < usb] or [0]),
+                     max(len(seg[i]) / slots[perm[i]] for i in range(nb)))
             if best is None or score < best[0]:
                 out = [None] * nb
                 for i in range(nb):
                     out[perm[i]] = seg[i]
                 best = (score, out)
     if best is None:
-        raise ValueError(f"{n} canaux sur des cartes de {'/'.join(map(str, slots))} canaux contigus, le primaire sur "
-                         f"la première : aucun découpage (essayer --ds-layout up, ou moins de canaux)")
+        raise ValueError(f"{n} canaux sur des radios de {'/'.join(map(str, slots))} canaux contigus, le primaire sur "
+                         f"la première : aucun découpage (essayer --ds-layout up, ou moins de canaux){why}")
     return best[1]
 
 
 def edgephy_hosts(a):
-    return [h.strip() for h in str(a.edgephy_host or "").split(",") if h.strip()]
+    return [h.strip() for h in str(getattr(a, "edgephy_host", "") or "").split(",") if h.strip()]
 
 
 def edgephy_atts(a, n):
@@ -241,6 +248,82 @@ def edgephy_atts(a, n):
     return atts or [None] * n
 
 
+def edge_boards(a, hosts, what):
+    """Each board's /status (cmts/edgephy.py board_info), the same board behind two addresses
+    refused; and the channels its Ethernet frame rate allows at --qam (its max_frames_per_s):
+    (boards, slots for board_groups, the text telling why some board takes fewer)."""
+    if len(set(hosts)) != len(hosts):
+        sys.exit(f"{what} : la même adresse deux fois dans --edgephy-host")
+    boards = []
+    http = edgephy.ports()[3]
+    for h in hosts:
+        info = dict(kind="ds-only", slots=edgephy.SLOTS, id="", max_fps=None)
+        if not a.sim:
+            try:
+                info = edgephy.board_info(h, http)
+            except OSError as e:
+                sys.exit(f"{what} : pas de réponse HTTP de la carte {h}:{http} ({e}) ; image chargée ? "
+                         f"(sh /boot/bascule.sh cmts sur un 7020, edgephy sur un 7010)")
+        boards.append(dict(info, host=h))
+    ids = [b["id"] for b in boards if b["id"]]
+    if len(set(ids)) != len(ids):
+        sys.exit(f"{what} : deux adresses de --edgephy-host mènent à la même carte (même board.id dans "
+                 "/status : " + ", ".join(f"{b['host']} {b['id']}" for b in boards) + ")")
+    slots, notes = [], []
+    for b in boards:
+        n = b["slots"]
+        while n > 1 and b["max_fps"] and edgephy.ds_load(n, a.qam)[1] > b["max_fps"]:
+            n -= 1
+        if n < b["slots"]:
+            cap = f"{b['max_fps']:,}".replace(",", " ")
+            notes.append(f"{b['host']} : {n} DS au plus en {a.qam}-QAM ({cap} trames Ethernet/s, son /status)")
+        slots.append(n)
+    why = (" ; " + ", ".join(notes) + " ; --qam 64 en permet plus") if notes else ""
+    return boards, slots, why
+
+
+def edge_load_check(a, boards, groups, what):
+    """Each board's Ethernet load (b["load"]), refused beyond what its /status says it takes."""
+    for b, g in zip(boards, groups):
+        gps, fps, mbps = edgephy.ds_load(len(g), a.qam)
+        b["load"] = (fps, mbps)
+        if b["max_fps"] and fps > b["max_fps"]:
+            need, cap = f"{fps:,.0f}".replace(",", " "), f"{b['max_fps']:,}".replace(",", " ")
+            sys.exit(f"{what} : {len(g)} DS en {a.qam}-QAM demandent à la carte {b['host']} {need} trames "
+                     f"Ethernet/s ({mbps:.0f} Mbit/s), elle en prend {cap} au plus (son /status) : ses groupes "
+                     f"partiraient en retard. Moins de canaux sur elle, ou --qam 64")
+
+
+def edge_followers_check(a):
+    """--sdr b210 (or bladerf) with --edgephy-host: edge PHY boards (a Fishball 7010, a 7020 with its
+    upstream off) adding downstream channels behind the USB radio(s). The first B210 stays the
+    primary (primary channel, SYNC / MAP, the upstream, the ranging); each board puts its blocks
+    on the air with the B210's, on its own clock (cmts/radio.py ClockShare, cmts/edgephy.py)."""
+    what = f"--sdr {a.sdr} --edgephy-host"
+    hosts = edgephy_hosts(a)
+    if not a.radio_process:
+        sys.exit(f"{what} : avec --radio-process uniquement")
+    if a.sim:
+        sys.exit(f"{what} : pas avec --sim (radio simulée dans le processus MAC)")
+    a.edgephy_atts = edgephy_atts(a, len(hosts))
+    a.edgephy_boards, slots, why = edge_boards(a, hosts, what)
+    n_usb = a.ds_radios
+    try:
+        chans = ds_channels(a)
+        groups = board_groups(chans, [6] * n_usb + slots, usb=n_usb, why=why)
+        for b, g in zip(a.edgephy_boards, groups[n_usb:]):
+            b["plan"] = edgephy.ds_plan([chans[i][1] for i in g], a.ds_spacing, b["slots"])
+    except ValueError as e:
+        sys.exit(f"{what} : {e}")
+    edge_load_check(a, a.edgephy_boards, groups[n_usb:], what)
+    a.mixed_groups, a.usb_radios = groups, n_usb
+    a.usb_channels = max(len(g) for g in groups[:n_usb])
+    for b in a.edgephy_boards:
+        if b["kind"] == "bursts":
+            log(f"edge PHY {b['host']} : descendant seul (son récepteur montant n'est pas utilisé, le montant reste "
+                f"sur la radio USB)")
+
+
 def edgephy_check(a):
     """--sdr edgephy: what the boards can carry (cmts/edgephy.py), checked before anything starts.
     One board or several (--edgephy-host a,b,...): the first one is the primary (primary channel,
@@ -249,8 +332,6 @@ def edgephy_check(a):
     hosts = edgephy_hosts(a)
     if not hosts:
         sys.exit("--sdr edgephy : --edgephy-host (adresse de la carte) manquant")
-    if len(set(hosts)) != len(hosts):
-        sys.exit("--sdr edgephy : la même adresse deux fois dans --edgephy-host")
     if a.us_channels != 1:
         sys.exit("--sdr edgephy : un canal montant (--us-channels 1), celui de la première carte")
     if a.ds_radios > 1 and a.ds_radios != len(hosts):
@@ -262,36 +343,15 @@ def edgephy_check(a):
         sys.exit(f"--sdr edgephy : canal montant entre 53 et 65 MHz (--us-freq {a.us_freq / 1e6:.2f} MHz)")
     # each board's /status: the 7020 image "cmts" demodulates the upstream itself
     # (cmts/edge_upstream.py), any other (a 7010) is downstream only; its downstream channels
-    a.edgephy_boards = []
-    http = edgephy.ports()[3]
-    for h in hosts:
-        info = dict(kind="ds-only", slots=edgephy.SLOTS, id="")
-        if not a.sim:
-            try:
-                info = edgephy.board_info(h, http)
-            except OSError as e:
-                sys.exit(f"--sdr edgephy : pas de réponse HTTP de la carte {h}:{http} ({e}) ; image chargée ? "
-                         f"(sh /boot/bascule.sh cmts sur un 7020, edgephy sur un 7010)")
-        a.edgephy_boards.append(dict(info, host=h))
-    ids = [b["id"] for b in a.edgephy_boards if b["id"]]
-    if len(set(ids)) != len(ids):
-        sys.exit("--sdr edgephy : deux adresses de --edgephy-host mènent à la même carte (même board.id dans "
-                 "/status : " + ", ".join(f"{b['host']} {b['id']}" for b in a.edgephy_boards) + ")")
+    a.edgephy_boards, slots, why = edge_boards(a, hosts, "--sdr edgephy")
     try:
         chans = ds_channels(a)
-        a.edgephy_groups = board_groups(chans, [b["slots"] for b in a.edgephy_boards])
+        a.edgephy_groups = board_groups(chans, slots, why=why)
         for b, g in zip(a.edgephy_boards, a.edgephy_groups):
             b["plan"] = edgephy.ds_plan([chans[i][1] for i in g], a.ds_spacing, b["slots"])
     except ValueError as e:
         sys.exit(f"--sdr edgephy : {e}")
-    for b, g in zip(a.edgephy_boards, a.edgephy_groups):
-        gps, fps, mbps = edgephy.ds_load(len(g), a.qam)
-        b["load"] = (fps, mbps)
-        if b["max_fps"] and fps > b["max_fps"]:
-            need, cap = f"{fps:,.0f}".replace(",", " "), f"{b['max_fps']:,}".replace(",", " ")
-            sys.exit(f"--sdr edgephy : {len(g)} DS en {a.qam}-QAM demandent à la carte {b['host']} {need} trames "
-                     f"Ethernet/s ({mbps:.0f} Mbit/s), elle en prend {cap} au plus (son /status) : ses groupes "
-                     f"partiraient en retard. Moins de canaux sur elle, ou --qam 64")
+    edge_load_check(a, a.edgephy_boards, a.edgephy_groups, "--sdr edgephy")
     a.edgephy_kind = a.edgephy_boards[0]["kind"] if a.edgephy_us else "ds-only"
     if a.edgephy_us and not a.sim and a.edgephy_kind != "bursts":
         log(f"!! edge PHY {hosts[0]} : pas de récepteur de rafales montantes (pas l'image « cmts » du Fishball 7020) : "
@@ -304,15 +364,22 @@ def edgephy_check(a):
                  f"{a.us_rate * US_SYM_UNIT / 1e6:.2f} Msym/s)")
 
 
+def mixed(a):
+    """Edge PHY boards behind the B210s (--sdr b210 or bladerf with --edgephy-host)."""
+    return getattr(a, "sdr", "b210") != "edgephy" and bool(edgephy_hosts(a))
+
+
 def build(a, log=print):
+    a.ds_radios = max(1, int(getattr(a, "ds_radios", 1) or 1))
+    if getattr(a, "sdr", "b210") == "edgephy":
+        edgephy_check(a)
+    elif mixed(a):
+        edge_followers_check(a)
     if a.gain is None:                         # same level per channel whatever their number
         # 45 for one channel (~12 dBmV at the Sagem); bonded: +10 log10(N) to keep each channel's
         # level, +2 dB (the 2-channel bench ran at 50 for its best results, 2026-10-10)
         a.gain = 45 + round(10 * np.log10(max(1, radio_channels(a)))) + (2 if a.ds_channels > 1 else 0)
-    a.ds_radios = max(1, int(getattr(a, "ds_radios", 1) or 1))
-    if getattr(a, "sdr", "b210") == "edgephy":
-        edgephy_check(a)
-    if a.ds_channels > 6 * a.ds_radios:
+    if a.ds_channels > 6 * a.ds_radios and not mixed(a):
         sys.exit(f"--ds-channels : 1 à 6 par B210 ({6 * a.ds_radios} avec --ds-radios {a.ds_radios}) ; "
                  f"au-delà, la bande du B210 et l'USB ne suivent plus")
     if a.ds_radios > 1 and not a.radio_process:
@@ -1231,7 +1298,7 @@ def web_info(a, chans, groups=None):
     for r, g in enumerate(groups or [list(range(len(chans)))]):
         for i in g:
             radio_of[i] = "radio" if r == 0 else f"radio{r + 1}"
-    return dict(sdr=a.sdr, qam=f"{a.qam}-QAM", us_mode=a.us_mode.upper(), us_mod=a.us_mod.upper(),
+    return dict(sdr=a.sdr + (" + edge PHY" if mixed(a) else ""), qam=f"{a.qam}-QAM", us_mode=a.us_mode.upper(), us_mod=a.us_mod.upper(),
                 ds=[dict(dcid=d, freq=f, radio=radio_of.get(i)) for i, (d, f) in enumerate(chans)],
                 us=[dict(ucid=u, freq=f) for u, f in us_channels(a)])
 
@@ -1272,6 +1339,49 @@ def freeze_gc(log, why):
     log(f"[MAC] ramasse-miettes : {n} objets figés ({why}), {gc.get_freeze_count()} en tout")
 
 
+FOLLOWER_RETRY_S = (2, 5, 10, 20, 30, 60)      # a follower started again after these, then every 60 s
+FOLLOWER_HEALTHY_S = 120                       # running that long: back to the first delay
+
+
+def keep_followers(radios, stop, lock, log, retry_s=FOLLOWER_RETRY_S, healthy_s=FOLLOWER_HEALTHY_S):
+    """Starts a follower radio again when it stops (thread of run_split): an edge PHY board
+    rebooted, its core restarted (new T0), silent for 10 s, its TX DMA stuck, a B210 unplugged
+    then plugged in again. Its channels are missing meanwhile, the rest of the CMTS runs on; the
+    new process sets the board up again (/set, the same attenuation) and puts its blocks on the
+    air with the primary's again (cmts/radio.py ClockShare). The primary is not restarted here:
+    it carries the DOCSIS time, the whole CMTS starts again (RADIO_LOST)."""
+    state = [dict(n=0, at=None, since=time.monotonic()) for _ in radios]
+    while not stop.wait(1.0):
+        for i in range(1, len(radios)):
+            rp, st = radios[i], state[i]
+            now = time.monotonic()
+            if rp.alive() and not rp.failed:
+                if st["n"] and rp.started.is_set() and now - st["since"] > healthy_s:
+                    log(f"{rp.name} : de nouveau en marche depuis {healthy_s} s")
+                    st["n"] = 0
+                continue
+            if st["at"] is None:
+                delay = retry_s[min(st["n"], len(retry_s) - 1)]
+                st["at"] = now + delay
+                log(f"!! {rp.name} : {rp.failed or 'processus arrêté'} ; ses canaux descendants manquent, "
+                    f"le reste continue ; relance dans {delay} s" + (f" (essai {st['n'] + 1})" if st["n"] else ""))
+                continue
+            if now < st["at"]:
+                continue
+            with lock:
+                if stop.is_set():
+                    return
+                # a new process with a new ring of blocks; the encoder thread takes it once it is on
+                # the air (rp.started), the old ring closed only once nothing writes to it (the
+                # encoder skips a dead or failed follower, and that was seconds ago)
+                new = rp.respawn()
+                radios[i] = new
+                rp.stop()
+                new.start()
+            st.update(n=st["n"] + 1, at=None, since=time.monotonic())
+            log(f"{rp.name} : relancée (essai {st['n']})")
+
+
 def run_split(a, mux, core, rx, tb, mcr, decim, pcap, wall0, args, fs_tx, chans, tx_center):
     """--radio-process: the B210, J.83 encoding, shaping and the timed send in a process of
     their own (cmts/radio.py); this process keeps the MAC layer, the bridge and builds the TS
@@ -1294,18 +1404,23 @@ def run_split(a, mux, core, rx, tb, mcr, decim, pcap, wall0, args, fs_tx, chans,
     t_start = 0.5
     blk_ms = a.block * 204 * 8 / (SYMRATE * mux.m) * 1e3
     nradios = max(1, int(getattr(a, "ds_radios", 1) or 1))
-    groups = a.edgephy_groups if a.sdr == "edgephy" else radio_groups(chans, nradios)
+    # the radios: B210s (or a bladeRF) first, then the edge PHY boards (--sdr edgephy: boards
+    # only; --sdr b210 --edgephy-host: boards behind the B210s, downstream only)
+    n_usb = 0 if a.sdr == "edgephy" else (a.usb_radios if mixed(a) else nradios)
+    groups = (a.edgephy_groups if a.sdr == "edgephy" else a.mixed_groups if mixed(a)
+              else radio_groups(chans, nradios))
     serials = [s.strip() for s in getattr(a, "radio_serials", "").split(",") if s.strip()]
-    if nradios > 1 and len(serials) < len(groups) and a.sdr != "edgephy":
+    if n_usb > 1 and len(serials) < n_usb:
         log("!! --ds-radios > 1 sans --radio-serials pour chaque B210 : UHD choisira lui-même l'appareil de "
             "chaque radio (uhd_find_devices donne les numéros de série)")
     ctx = mp.get_context("spawn")
     origin = ctx.Value("d", 0.0) if len(groups) > 1 else None
-    # the primary's clock against the host's, for the followers to realign on (cmts/radio.py)
-    # (edge PHY boards: the primary's schedule, cmts/edgephy.py ClockShare)
-    clock = ctx.Array("d", 6 if a.sdr == "edgephy" else 5, lock=False) if len(groups) > 1 else None
+    # the primary's schedule (its clock against the host's), for the followers to put each block
+    # on the air with its own, whatever their kind (cmts/radio.py ClockShare)
+    clock = ctx.Array("d", 6, lock=False) if len(groups) > 1 else None
     radios = []
     for r, g in enumerate(groups):
+        edge = r >= n_usb                         # (an edge PHY board: cmts/edgephy.py)
         fr = [chans[i][1] for i in g]
         center = tx_center_for(fr, fs_tx, a.ds_spacing)[0] if len(groups) > 1 else tx_center
         span_r = (max(fr) - min(fr)) + 8e6
@@ -1321,17 +1436,19 @@ def run_split(a, mux, core, rx, tb, mcr, decim, pcap, wall0, args, fs_tx, chans,
                       tx_untimed=a.tx_untimed, t_start=t_start, blk_ms=blk_ms,
                       pk_shape=(len(g), a.block, 2 if r == 0 else 8), rx=(r == 0), follow=(r > 0),
                       clock_source=getattr(a, "clock_source", "internal"),
-                      driver={"bladerf": "bladerf", "edgephy": "edgephy"}.get(a.sdr, "uhd"),
+                      driver="edgephy" if edge else {"bladerf": "bladerf"}.get(a.sdr, "uhd"),
                       tag="RADIO" if r == 0 else f"RADIO{r + 1}")
-        if a.sdr == "edgephy":
+        if edge:
             # the MAC order of the channels kept (block row i = channel g[i]); a deeper ring of
             # TS blocks: no USB buffer behind it, the blocks wait here until their air time (a
             # following board deeper still: its blocks are dropped, not waited for, when it is full)
-            b = a.edgephy_boards[r]
+            b = a.edgephy_boards[r - n_usb]
             f0, slots, mask = b["plan"]
-            params.update(ep_host=b["host"], ep_att=a.edgephy_atts[r], ep_freq0=f0, ep_slots=slots, ep_mask=mask,
+            params.update(ep_host=b["host"], ep_freq0=f0, ep_slots=slots, ep_mask=mask,
+                          ep_att=a.edgephy_atts[r - n_usb],
                           ep_us_freq=a.us_freq if r == 0 and isinstance(rx, EdgeUpstream) else None,
-                          ep_iface=a.edgephy_iface or None, ep_tag="EDGEPHY" if r == 0 else f"EDGEPHY{r + 1}",
+                          ep_iface=getattr(a, "edgephy_iface", "") or None,
+                          ep_tag="EDGEPHY" if r == 0 else f"EDGEPHY{r + 1}",
                           pk_shape=(len(g), a.block, 2 + a.tx_queue + (6 if r else 0)))
             if os.environ.get("SDR_CMTS_EDGEPHY_PORTS"):    # (tests: data, control, upstream, HTTP)
                 ports = edgephy.ports()
@@ -1339,9 +1456,9 @@ def run_split(a, mux, core, rx, tb, mcr, decim, pcap, wall0, args, fs_tx, chans,
         # 2 blocks of TS packets in flight, as the 2 blocks of symbols between encoder and shaper did
         radios.append(RadioProcess(params, rx.ring if r == 0 else None, len(g), a.block, params["pk_shape"][2], log,
                                    origin=origin, name="radio" if r == 0 else f"radio{r + 1}", clock=clock))
-        if len(groups) > 1 and a.sdr == "edgephy":
-            fps, mbps = a.edgephy_boards[r]["load"]
-            log(f"[RADIO{r + 1}] edge PHY {a.edgephy_boards[r]['host']} : {len(g)} canaux "
+        if len(groups) > 1 and edge:
+            fps, mbps = a.edgephy_boards[r - n_usb]["load"]
+            log(f"[RADIO{r + 1}] edge PHY {a.edgephy_boards[r - n_usb]['host']} : {len(g)} canaux "
                 + ", ".join(f"{f / 1e6:.0f}" for f in fr) + " MHz" + (" (primaire)" if r == 0 else "")
                 + f", {fps:.0f} trames/s ({mbps:.0f} Mbit/s)")
         elif len(groups) > 1:
@@ -1438,6 +1555,10 @@ def run_split(a, mux, core, rx, tb, mcr, decim, pcap, wall0, args, fs_tx, chans,
         log(split_cpus([r.pid for r in rxs], shared_pids=[rp.pid for rp in radios], tx_need=tx_cores(a),
                        mode=a.us_cpus, prio=a.rt_prio,
                        per_proc=2 if us_decode_threads(a) > 1 else 1))
+    keep_lock = threading.Lock()
+    if len(radios) > 1:
+        threading.Thread(target=keep_followers, args=(radios, stop, keep_lock, log), name="followers",
+                         daemon=True).start()
     fill_prev, web_prev = {}, {}
     rc = 0
     try:
@@ -1452,10 +1573,6 @@ def run_split(a, mux, core, rx, tb, mcr, decim, pcap, wall0, args, fs_tx, chans,
                 break
             if gc_stats.pop("refreeze", False):
                 freeze_gc(log, "après une collecte complète lente")
-            for rp in radios[1:]:
-                if not rp.alive() and not getattr(rp, "_dead_logged", False):
-                    rp._dead_logged = True
-                    log(f"!! {rp.name} arrêtée : ses canaux descendants manquent, le reste continue")
             st = mux.stats
             split = ("/".join(str(n) for n in mux.per_chan) + " par canal, ") if len(getattr(mux, "per_chan", [])) > 1 else ""
             fd = getattr(br, "feed", None) if br else None
@@ -1475,8 +1592,9 @@ def run_split(a, mux, core, rx, tb, mcr, decim, pcap, wall0, args, fs_tx, chans,
     finally:
         signal.signal(signal.SIGINT, signal.SIG_IGN)   # the stop sequence runs to its end (_sigint_once)
         stop.set()
-        for rp in radios:
-            rp.stop()
+        with keep_lock:                            # (not while a follower is being started again)
+            for rp in radios:
+                rp.stop()
         for r in rxs:
             r.stop()
         if not rx._own_ring and rx.ring is not None:
@@ -1903,18 +2021,23 @@ def parser():
                         "the same rate: up to 3 DS + the upstream at 27.8 MS/s; TX1 to the modem, RX1 upstream) or "
                         "edgephy (an FPGA board over Ethernet doing J.83-A itself: up to 4 adjacent DS + 1 US, "
                         "--edgephy-host; cmts/edgephy.py; the Fishball 7020 image \"cmts\" also demodulates the "
-                        "upstream bursts, found from its /status: cmts/edge_upstream.py)")
+                        "upstream bursts, found from its /status: cmts/edge_upstream.py). b210 or bladerf with "
+                        "--edgephy-host: edge PHY boards add downstream channels behind the USB radio(s)")
     g.add_argument("--edgephy-host", default="",
                    help="--sdr edgephy: the board's address (UDP 1100-1102, HTTP 8080); several boards: a,b,... "
                         "(the first one primary: primary channel, SYNC/MAP, the upstream; the others add downstream "
                         "channels, e.g. a Fishball 7020 then Fishball 7010s; channels split by what each board's "
-                        "/status says it can send)")
+                        "/status says it can send). With --sdr b210 (or bladerf): boards behind the B210(s), "
+                        "downstream only (a 7010, or a 7020 with its upstream off), on the air with the B210, as "
+                        "few channels left on the B210s as the boards allow; the B210 keeps the primary channel "
+                        "and the upstream. A following board that stops (rebooted, silent, its core restarted) "
+                        "is started again, its channels missing meanwhile")
     g.add_argument("--edgephy-att", default=None,
-                   help="--sdr edgephy: TX attenuation to set on the board (dB, 0-89.75), one for every board or one "
+                   help="--edgephy-host: TX attenuation to set on the board (dB, 0-89.75), one for every board or one "
                         "per board (a,b,...); unset = left as it is: the board starts at 89.75, nothing on the "
                         "coax until it is lowered")
     g.add_argument("--edgephy-iface", default="",
-                   help="--sdr edgephy: network interface towards the board (e.g. enp4s0), when another link "
+                   help="--edgephy-host: network interface towards the board (e.g. enp4s0), when another link "
                         "(Wi-Fi) is on the same subnet")
     g.add_argument("--edgephy-us", action=argparse.BooleanOptionalAction, default=True,
                    help="--sdr edgephy: the upstream channel demodulated by the board (Fishball 7020, image "

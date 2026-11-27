@@ -58,21 +58,27 @@ class SimRadio:
     noise) at the pace of real time, on a device clock of its own, as a B210 would.
     SDR_CMTS_SIM_UNPLUG_S=N: N seconds after opening, the process aborts in the middle of a
     transfer, as UHD did when the B210 was unplugged (2026-10-16: "terminate called after
-    throwing an instance of 'uhd::usb_error'", LIBUSB_ERROR_NO_DEVICE)."""
+    throwing an instance of 'uhd::usb_error'", LIBUSB_ERROR_NO_DEVICE).
+    SDR_CMTS_SIM_PPM=x: its clock x ppm off the host's (a B210's TCXO). SDR_CMTS_SIM_TXLOG=<file>:
+    one line per timed send, "<tick> <host time it goes on the air (perf_counter)>" (tests of the
+    followers' alignment, tests/test_edge_follow.py)."""
     name = "radio simulée"
     AHEAD_S = 0.015                       # how far ahead of air time a send may return (USB buffers)
 
     def __init__(self, p, has_rx):
         self.p, self.has_rx = p, has_rx
         self.mcr, self.fs_tx, self.decim = p["mcr"], p["fs_tx"], p["decim"]
-        self._t0 = time.monotonic()
+        self._t0 = time.perf_counter()
         self._off = 0.0
+        self._k = 1 + float(os.environ.get("SDR_CMTS_SIM_PPM", "0") or 0) * 1e-6
+        log = os.environ.get("SDR_CMTS_SIM_TXLOG")
+        self._txlog = open(log, "a", buffering=1) if log else None
         self._rx_next = None
         self._tx_end = None
         self._events = []
         self.tx_spp = self.rx_spp = 0
         unplug = float(os.environ.get("SDR_CMTS_SIM_UNPLUG_S", "0") or 0)
-        self._unplug_at = self._t0 + unplug if unplug > 0 else None
+        self._unplug_at = time.monotonic() + unplug if unplug > 0 else None
         self._rng = np.random.default_rng(1)
 
     def _alive(self):
@@ -96,10 +102,10 @@ class SimRadio:
         self.tx_spp = self.rx_spp = 2040
 
     def time_now(self):
-        return time.monotonic() - self._t0 + self._off
+        return (time.perf_counter() - self._t0) * self._k + self._off
 
     def set_time(self, t):
-        self._off = t - (time.monotonic() - self._t0)
+        self._off = t - (time.perf_counter() - self._t0) * self._k
 
     def _wait_until(self, dev_t):
         while True:
@@ -132,6 +138,8 @@ class SimRadio:
             start = tick / self.mcr
             if self.time_now() > start + 1e-3:
                 self._events.append("L")
+            if self._txlog is not None:
+                self._txlog.write(f"{tick} {(start - self._off) / self._k + self._t0:.7f}\n")
         else:
             start = self._tx_end if self._tx_end is not None else self.time_now()
         self._tx_end = start + x.size / self.fs_tx
