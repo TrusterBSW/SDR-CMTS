@@ -2,13 +2,14 @@
 # Copyright (C) 2026 BILLY Rémi - see LICENSE and COMMERCIAL.md
 """Edge PHY output (cmts/edgephy.py, --sdr edgephy) against a simulated board on localhost:
   - channel layout: the MAC's channels (primary first, "around") -> the board's 4 adjacent slots;
-  - the radio process loop (edgephy_main) with the CMTS's own shared rings: every MAC block goes out
+  - the radio process loop (edgephy_main) with the CMTS's own ring of TS blocks: every MAC block goes out
     as its groups n0 + seq x (block / 8) + j, each slot carrying its channel's 8 packets, before its
     air tick (T0 + n x G) and not more than the lead earlier;
-  - the upstream datagrams land in the SampleRing at device tick = board tick - base, base being
-    what puts the MAC's block 0 on group n0 (sample k of a datagram = its tick + 4 k), a lost
-    datagram counted and its samples left as zeros;
-  - a restarted board core (new T0) stops the radio process (fatal) instead of drifting."""
+  - the time base given to the MAC (base: the MAC's block 0 on group n0);
+  - a restarted board core (new T0) stops the radio process (fatal) instead of drifting;
+  - the whole CMTS on a downstream-only board (a Fishball 7010: upstream off, no command sent),
+    then on a Fishball 7020 image "cmts" (/status: us.bursts.present; the upstream commands
+    from the MAC process, cmts/edge_upstream.py)."""
 import collections
 import os
 import socket
@@ -23,7 +24,6 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from cmts import edgephy as ep                        # noqa: E402
 from cmts.radio import PacketRing                     # noqa: E402
-from cmts.usproc import SampleRing                    # noqa: E402
 
 ok_all = True
 
@@ -55,7 +55,8 @@ FS = ep.FS
 
 class Board:
     """Control replies on a tick running at FS from a random origin, records the data
-    datagrams with the board tick at arrival, sends the upstream (ramp of the sample index)."""
+    datagrams with the board tick at arrival; as a 7020 (bursts), answers every upstream command
+    with "nothing found"."""
 
     def __init__(self, qam=256, mask=0xF):
         self.t_origin = time.perf_counter() - 3.7
@@ -74,11 +75,9 @@ class Board:
         self.d.bind(("127.0.0.1", PORTS[0]))
         self.d.settimeout(0.1)
         self.u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.gated, self.silent, self.us_origin, self.rng = False, False, None, np.random.default_rng(2)
-        self.us_seq, self.us_skip = 0, {1300}  # one "lost" (~0.25 s in: after the ring started)
         self.bursts = False                    # 7020 image: commands in, results out, no samples
         self.ephm, self.ephm_from = [], set()
-        for f in (self._ctl, self._data, self._us):
+        for f in (self._ctl, self._data):
             threading.Thread(target=f, daemon=True).start()
 
     def tick(self):
@@ -125,41 +124,6 @@ class Board:
             if magic == ep.MAGIC_DATA:
                 self.groups[g] = (self.tick(), m, d[16:])
 
-    def _us(self):
-        ns = 2036
-        nxt = None
-        while not self.stop.is_set():
-            time.sleep(0.002)
-            if self.peer is None or self.bursts:
-                continue
-            if nxt is None:
-                nxt = self.us_origin = self.tick() // 4 * 4
-            while nxt + 4 * ns <= self.tick():
-                k = np.arange(ns) + nxt // 4
-                iq = np.empty(2 * ns, np.int8)
-                iq[0::2] = (k % 200 - 100).astype(np.int8)       # I: the sample index (mod 200)
-                iq[1::2] = 7
-                flags = 0
-                if self.silent:                 # squelch on a quiet channel: nothing at all
-                    nxt += 4 * ns
-                    continue
-                if self.gated:                  # squelch: block 5 of 10 a "burst", 4 and 6 noise
-                    b = (nxt - self.us_origin) // (4 * ns) % 10
-                    if b not in (4, 5, 6):
-                        nxt += 4 * ns
-                        continue
-                    if b != 5:
-                        iq = self.rng.normal(0, 4, 2 * ns).round().astype(np.int8)
-                    flags = ep.US_FLAG_GATED
-                hdr = ep.US_HDR.pack(ep.MAGIC_US, self.us_seq, nxt, ns, 1, ep.US_DECIM, flags, 0, 0)
-                if self.us_seq not in self.us_skip:
-                    try:
-                        self.u.sendto(hdr + iq.tobytes(), (self.peer, PORTS[2]))
-                    except OSError:
-                        return
-                self.us_seq += 1
-                nxt += 4 * ns
-
     def close(self):
         self.stop.set()
         time.sleep(0.3)                         # (its threads out of recv: the ports free again)
@@ -172,10 +136,9 @@ NCH, BLOCK = 4, 64
 MCR = FS
 T_START = 0.2
 p = dict(ep_host="127.0.0.1", ep_ports=PORTS, ep_http=0, ep_att=None, ep_freq0=f0, ep_slots=slots, ep_mask=mask,
-         ep_us_freq=60e6, mcr=MCR, t_start=T_START, qams=[256] * NCH, invert=True, scale=0.3,
+         ep_us_freq=None, mcr=MCR, t_start=T_START, qams=[256] * NCH, invert=True, scale=0.3,
          pk_shape=(NCH, BLOCK, 5), ep_lead_s=0.015)
 pk = PacketRing(NCH, BLOCK, 5)
-ring = SampleRing(FS / 4, 4, history_s=1.0)
 msgs = []
 
 
@@ -186,7 +149,7 @@ class Q:
 
 stop_ev = types.SimpleNamespace(value=0)
 logs = []
-th = threading.Thread(target=ep.edgephy_main, args=(p, pk, ring, Q(), stop_ev, logs.append), daemon=True)
+th = threading.Thread(target=ep.edgephy_main, args=(p, pk, Q(), stop_ev, logs.append), daemon=True)
 th.start()
 NBLK = 60                                   # ~114 ms of downstream
 
@@ -237,62 +200,9 @@ check("chaque groupe arrive avant son heure d'antenne", ok_time,
 check("pas plus de ~l'avance (15 ms) + un bloc avant", early and max(early) < 15 + 2.5 + 3, f"{max(early) if early else 0:.1f} ms")
 wall0 = started[0][1] if started else 0
 check("bloc 0 à t_start (heure Unix annoncée)", started and abs(wall0 - time.time()) < 1.0)
-
-# upstream: device tick of ring sample i = rx_tick0 + 4 i; board tick = that + base
-base = air0 - round(T_START * MCR)
-tick0 = ring.rx_tick0
-w = ring.written
-ok_us = tick0 is not None and w > 1000
-if ok_us:
-    idx = np.arange(min(w, ring.buf.size))
-    x = ring.buf[idx]
-    board_k = (tick0 + 4 * idx + base) // 4                   # board sample index
-    got = np.round(x.real * 127).astype(int)
-    want = (board_k % 200 - 100)
-    nz = x != 0
-    match = np.mean(got[nz] == want[nz]) if nz.any() else 0
-    holes = int(np.sum(~nz))
-    check("montant : échantillons rangés à tick carte - base (rampe retrouvée)", match > 0.999,
-          f"{match:.4f}, {w} échantillons, tick0 {tick0} (>= {round(T_START * MCR)})")
-    check("montant : commence au plus tôt au tick de l'échantillon 0 descendant", tick0 >= round(T_START * MCR))
-    check("montant : le datagramme perdu laisse ses 2036 échantillons à zéro", holes == 2036, f"{holes} zéros")
-else:
-    check("montant : des échantillons dans l'anneau", False, f"tick0 {tick0}, écrits {w}")
-
-# board squelch (US_GATE=2): only the blocks around a burst; the holes filled with noise at the
-# level of the blocks before the bursts, the bursts at their ticks
-board.gated = True
-time.sleep(0.8)
-w2 = ring.written
-tick0 = ring.rx_tick0
-L = int(0.5 * FS / 4)                                 # the last 0.5 s
-idx = np.arange(w2 - L, w2)
-x = ring.buf[idx % ring.buf.size]
-bt = tick0 + 4 * idx + base                           # board ticks
-blk = (bt - board.us_origin) // (4 * 2036) % 10
-burst = blk == 5
-got = np.round(x.real * 127).astype(int)
-want = ((bt // 4) % 200 - 100)
-ok_b = burst.any() and np.mean(got[burst] == want[burst]) > 0.999
-check("squelch : rafales à leurs ticks (rampe)", ok_b, f"{np.mean(got[burst] == want[burst]) if burst.any() else 0:.4f}")
-hole = ~np.isin(blk, (4, 5, 6))
-pn = float(np.mean(np.abs(x[np.isin(blk, (4, 6))]) ** 2))
-ph = float(np.mean(np.abs(x[hole]) ** 2)) if hole.any() else 0.0
-check("squelch : trous remplis de bruit au niveau des blocs de bruit (±1,5 dB), pas de zéros",
-      hole.any() and ph > 0 and abs(10 * np.log10(ph / pn)) < 1.5 and np.mean(x[hole] == 0) < 0.01,
-      f"bruit {10 * np.log10(pn):.1f} dBFS, trous {10 * np.log10(ph + 1e-30):.1f} dBFS")
-
-# a quiet channel: the board sends nothing; the ring still moves on (noise), ~30 ms behind
-board.silent = True
-time.sleep(0.2)
-w_a, t_a = ring.written, time.monotonic()
-time.sleep(0.6)
-w_b, t_b = ring.written, time.monotonic()
-rate = (w_b - w_a) / (t_b - t_a) / (FS / 4)
-xs = ring.buf[np.arange(w_b - 20000, w_b) % ring.buf.size]
-check("canal muet : l'anneau avance seul au rythme réel, rempli de bruit", 0.8 < rate < 1.2 and np.mean(xs == 0) < 0.01,
-      f"{rate:.2f} x temps réel")
-board.silent = False
+check("base donnée à la MAC : tick carte du bloc 0 - tick appareil de l'échantillon 0",
+      started and len(started[0]) > 2 and started[0][2] == air0 - round(T_START * MCR),
+      str(started[0][2:] if started else ""))
 
 # board core restarted -> fatal
 board.T0 += 5
@@ -305,7 +215,6 @@ th.join(3)
 check("processus radio terminé", not th.is_alive())
 board.close()
 pk.close()
-ring.close()
 
 # ---------------------------------------------------------------- the whole CMTS on the simulated board
 import http.server                                     # noqa: E402
@@ -359,9 +268,10 @@ if "/dev/shm trop petit" in out:
     sys.exit(0)
 gs = sorted(board.groups)
 cont = bool(gs) and gs == list(range(gs[0], gs[0] + len(gs)))
-check("CMTS complet : réglages envoyés (298 MHz, 256-QAM, masque 15, montant 60 MHz, sans atténuation)",
-      any("freq=298000000" in x and "qam=256" in x and "mask=15" in x and "us_freq=60000000" in x
+check("carte 7010 (descendant seul) : réglages envoyés (298 MHz, 256-QAM, masque 15, montant coupé, sans atténuation)",
+      any("freq=298000000" in x and "qam=256" in x and "mask=15" in x and "us_enable=0" in x
           and "att=" not in x for x in sets), str(sets)[:200])
+check("carte 7010 : descendant seul annoncé, aucune commande montante", "descendant seul" in out and not board.ephm)
 check("CMTS complet : groupes continus pendant ~9 s", cont and len(gs) > 0.8 * 9 * ep.FS / board.G,
       f"{len(gs)} groupes ({len(gs) * board.G / ep.FS:.1f} s), continus {cont}")
 check("CMTS complet : la carte reçoit SYNC/MAP (PID 0x1FFE) sur l'emplacement du primaire (306 = 1)",

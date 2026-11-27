@@ -1160,3 +1160,11 @@ commandes identiques à l'octet aux deux étapes (coefficients inconnus, puis ap
 à celles de `BurstDemod` (6 ATDMA 64-QAM, 6 ranging dont 3 à −30 dB), 3 requêtes d'une fenêtre multi ; le CMTS entier
 contre une fausse carte 7020 (`tests/test_edgephy.py`). Rien n'a encore tourné sur la carte (T91). Niveau des rafales :
 référencé au plein ADC, cible −20 dBFS comme le 7010 (`configs/edgephy-7020.toml`).
+
+Le montant brut du Fishball 7010 retiré (27/11/2026). Décision de l'utilisateur : les échantillons montants du 7010
+(« EUS1 », 8 bits à 10,428 MS/s, squelch, trous remplis de bruit) ne pouvaient pas être traités correctement à côté
+de 4 DS (ses deux cœurs ARM saturent en flux continu, le squelch n'envoie que l'énergie qu'il voit). Le montant d'un
+edge PHY passe maintenant uniquement par le récepteur du FPGA du 7020 ; une carte sans lui (le 7010, ou
+`--no-edgephy-us`) est en descendant seul, son montant coupé (`us_enable=0`), sans récepteur côté MAC (les intervalles
+acquittés dès qu'ils sont passés). Le 7010 reste utile comme capacité descendante bon marché, à côté d'un 7020 : c'est
+la suite (plusieurs cartes dans un CMTS). L'ancien chemin : étiquette `edgephy-7010-us`.

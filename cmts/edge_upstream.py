@@ -421,3 +421,48 @@ class EdgeUpstream:
 
     def noise_dbfs(self):
         return None
+
+
+class NoUpstream:
+    """No upstream at all (RemoteUpstream's interface): an edge PHY board that only transmits (a
+    Fishball 7010, or --no-edgephy-us). The intervals are acknowledged as soon as they are over:
+    the MAPs' Ack Time moves on, no modem is heard."""
+
+    ring = None
+    _own_ring = False
+    rx_tick0 = None
+    written = 0
+    pid = None
+    lag_max_ms = 0.0
+    lag_now_ms = 0.0
+
+    def __init__(self):
+        self.stats = collections.Counter()
+        self.timing = {}
+        self.processed_ts = 0
+        self.running = False
+
+    def add_grants(self, grants):
+        for s, e, _iuc, _sid in grants:
+            self.processed_ts = max(self.processed_ts, e)
+
+    def start(self):
+        self.running = True
+
+    def stop(self):
+        self.running = False
+
+    def alive(self):
+        return self.running
+
+    def push(self, tick, x):
+        pass
+
+    def process(self):
+        return 0
+
+    def scan_raw(self):
+        pass
+
+    def noise_dbfs(self):
+        return None

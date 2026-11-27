@@ -77,7 +77,7 @@ the SDR: b210 (Ettus, UHD), bladerf (Nuand bladeRF 2.0 micro, libbladeRF; TX and
 \-\-sdr edgephy: network interface towards the board (e.g. enp4s0), when another link (Wi\-Fi) is on the same subnet
 .TP
 \fB\-\-edgephy\-us\fR | \fB\-\-no\-edgephy\-us\fR
-\-\-sdr edgephy: the upstream channel through the board; \-\-no\-edgephy\-us: downstream only (no modem can range: transmit tests) (default: on)
+\-\-sdr edgephy: the upstream channel demodulated by the board (Fishball 7020, image "cmts"); \-\-no\-edgephy\-us, or a board without it (Fishball 7010): downstream only (no modem can range there) (default: on)
 .TP
 \fB\-\-sdr\-args\fR \fISDR_ARGS\fR
 \-\-sdr bladerf: libbladeRF device identifier ("" = the first one, "*:serial=...")

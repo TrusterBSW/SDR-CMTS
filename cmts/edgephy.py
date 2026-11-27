@@ -1,15 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 BILLY Rémi - see LICENSE and COMMERCIAL.md
 """Edge PHY: the physical layer on an FPGA board over Ethernet instead of a B210 on USB
-(sdr_cmts.py --sdr edgephy, --radio-process). The board (Fishball / Pluto+ clone, xc7z010 +
-AD9363, ~/claude/pluto-dvb/docs/EDGEPHY.md) runs the same J.83-A chain as cmts/j83a.py and
-cmts/dsdsp.c on 4 adjacent 8 MHz channels (FREQ + k x 8 MHz, 41.712 MS/s, 6 samples per symbol)
-and takes one upstream channel out of its ADC (NCO, FIR, /4: 10.428 MS/s). One sample counter
-(the tick, 41.712 MHz) times both directions: no clock line between radios.
+(sdr_cmts.py --sdr edgephy, --radio-process). The board (Fishball / Pluto+ clone, xc7z010 or
+xc7z020 + AD9363, ~/claude/pluto-dvb/docs/EDGEPHY.md) runs the same J.83-A chain as cmts/j83a.py
+and cmts/dsdsp.c on 4 adjacent 8 MHz channels (FREQ + k x 8 MHz, 41.712 MS/s, 6 samples per
+symbol). One sample counter (the tick, 41.712 MHz) times both directions: no clock line between
+the downstream and the upstream.
 
 This module replaces the device in the radio process (cmts/radio.py radio_main -> edgephy_main):
-the MAC's blocks of TS packets go out as numbered J.83-A randomization groups, the upstream
-samples come back into the shared SampleRing, as with a B210.
+the MAC's blocks of TS packets go out as numbered J.83-A randomization groups.
 
 Protocol (little-endian):
   data, UDP 1100, PC -> board: "EPH1" u32 | group u64 | channel mask u32 | for each channel of the
@@ -17,16 +16,15 @@ Protocol (little-endian):
       exactly (G = 9792 in 256-QAM, 13056 in 64-QAM); a group missing in time is sent as 8 null
       packets, so the rule always holds.
   control, UDP 1101: "EPHQ" u32 | nonce u64 -> "EPHR" (REPLY_FMT): tick now, T0, epoch, counters.
-      The board sends the upstream to the address of the last query.
-  upstream, UDP 1102, board -> PC: 32-byte header (US_HDR) then nsamp x (I, Q) int8 or int16;
-      sample k <-> tick + 4 k.
+      The board sends the upstream results to the address of the last query.
   HTTP 8080: /set?freq=&qam=&mask=&invert=&scale=&att=&us_freq=&us_enable=&us_gate=.
 
-Two kinds of board (board_kind, from its /status): the Fishball 7010 image "docsis" sends the
-upstream samples (above, into the SampleRing, demodulated by sdr-cmts); the Fishball 7020 image
-"cmts" demodulates the upstream in its FPGA down to the MAC frames (US_GATE=3): the MAC process
-sends it one command per MAP interval and gets the frames back (cmts/edge_upstream.py), and this
-process only gives it the time base (base, and the board's clock every second).
+Two kinds of board (board_kind, from its /status): the Fishball 7020 image "cmts" demodulates
+the upstream in its FPGA down to the MAC frames (US_GATE=3): the MAC process sends it one command
+per MAP interval and gets the frames back (cmts/edge_upstream.py, UDP 1102), and this process
+only gives it the time base (base, and the board's clock every second). Any other board (the
+Fishball 7010) is downstream only, its upstream off: its raw upstream samples (sdr-cmts up to the
+tag edgephy-7010-us) could not be processed correctly next to 4 DS.
 
 Time base: the CMTS keeps its device ticks (TX sample 0 at round(t_start x mcr)); here
 device tick = board tick - base, base chosen at start so that the MAC's block 0 begins with group
@@ -50,17 +48,15 @@ import numpy as np
 MAGIC_DATA = 0x31485045          # "EPH1"
 MAGIC_QUERY = 0x51485045         # "EPHQ"
 MAGIC_REPLY = 0x52485045         # "EPHR"
-MAGIC_US = 0x31535545            # "EUS1"
 REPLY_FMT = "<IIQQQQIIIIII6I6Q"
 REPLY_KEYS = ["magic", "version", "nonce", "tick", "t0", "groups", "epoch", "started", "sample_rate",
               "samples_per_group", "qam", "mask", "fpga_nulls", "fpga_late", "fpga_early", "fpga_resync",
               "fpga_syncerr", "dac_underflows", "rx_ok", "rx_late", "rx_early", "rx_bad", "skipped", "pushed"]
-US_HDR = struct.Struct("<IIQIBBHII")     # magic, seq, tick, nsamp, fmt, decim, flags, gaps, lost
 DATA_PORT, CTL_PORT, US_PORT, HTTP_PORT = 1100, 1101, 1102, 8080
 SLOTS, SPACING = 4, 8e6
 FS = 41.712e6                    # board sample rate = tick rate
 SPS = 6
-US_DECIM = 4
+US_DECIM = 4                     # the board's upstream DDC (41.712 -> 10.428 MS/s)
 TS_LEN, GROUP = 188, 8
 SILENT_ATT = 89.75               # the board's attenuation at start: nothing on the coax
 
@@ -106,63 +102,6 @@ def parse_reply(data):
         return None
     r = dict(zip(REPLY_KEYS, struct.unpack(REPLY_FMT, data[:n])))
     return r if r["magic"] == MAGIC_REPLY else None
-
-
-def parse_us(d):
-    """An upstream datagram -> (seq, tick, flags, gaps, lost, samples complex64), None if malformed."""
-    if len(d) < US_HDR.size:
-        return None
-    magic, seq, tick, ns, fmt, decim, flags, gaps, lost = US_HDR.unpack_from(d)
-    if magic != MAGIC_US or decim != US_DECIM or fmt not in (1, 2):
-        return None
-    if len(d) != US_HDR.size + ns * (2 if fmt == 1 else 4):
-        return None
-    v = np.frombuffer(d, np.int8 if fmt == 1 else np.int16, offset=US_HDR.size, count=2 * ns)
-    x = v.astype(np.float32).view(np.complex64) * np.float32(1 / (127.0 if fmt == 1 else 32767.0))
-    return seq, tick, flags, gaps, lost, x
-
-
-US_FLAG_GAP, US_FLAG_GATED = 1, 2
-
-
-class NoiseFill:
-    """What goes into the SampleRing where the board sent nothing. With its squelch (US_GATE=2,
-    its default with 4 DS: the raw upstream, 168 Mbit/s, does not fit beside them) only the 195 us
-    blocks above its noise floor come, with the block before and the one after. Zeros there would
-    leave the upstream receiver without a noise floor (it never takes one from zero-filled
-    samples, cmts/upstream.py) and the first window it saw, a burst, would become its floor: then
-    nothing more is "hot". Noise at the level of the board's own quiet blocks keeps the receiver
-    as with a continuous stream. The level: the first datagram after a hole is the block before
-    a burst, noise only; until one is seen, zeros (the receiver waits)."""
-
-    N = 1 << 18
-
-    def __init__(self, seed=5):
-        rng = np.random.default_rng(seed)
-        self.unit = ((rng.standard_normal(self.N) + 1j * rng.standard_normal(self.N)) / np.sqrt(2)).astype(np.complex64)
-        self.power = None                      # per sample, linear (full scale 1)
-        self.pos = 0
-
-    def observe(self, x):
-        """A block of noise only (the one before a burst)."""
-        q = x[: max(1, x.size // 2)]           # (its first half: the burst may start in the second)
-        pw = float(np.mean(q.real * q.real + q.imag * q.imag))
-        if pw <= 0:
-            return
-        self.power = pw if self.power is None else (0.9 * self.power + 0.1 * min(pw, 4 * self.power))
-
-    def samples(self, n):
-        if self.power is None or n <= 0:
-            return None
-        out = np.empty(n, np.complex64)
-        i = 0
-        while i < n:
-            k = min(n - i, self.N - self.pos)
-            out[i:i + k] = self.unit[self.pos:self.pos + k]
-            i += k
-            self.pos = (self.pos + k) % self.N
-        out *= np.float32(np.sqrt(self.power))
-        return out
 
 
 class Control:
@@ -265,12 +204,10 @@ def board_settings(p):
     """The /set parameters for the radio parameters p (sdr_cmts.py run_split)."""
     s = dict(freq=int(round(p["ep_freq0"])), qam=p["qams"][0], mask=p["ep_mask"], invert=int(bool(p["invert"])),
              scale=f"{p['scale']:.4f}")
-    if p.get("ep_us_freq"):
-        s.update(us_freq=int(round(p["ep_us_freq"])), us_enable=1)
-        if p.get("ep_us_mode") == "bursts":
-            s["us_gate"] = 3                   # (7020 image: the bursts' results, no samples)
+    if p.get("ep_us_freq"):                    # (the 7020 image: the bursts' results, no samples)
+        s.update(us_freq=int(round(p["ep_us_freq"])), us_enable=1, us_gate=3)
     else:
-        s["us_enable"] = 0                     # (downstream only: --no-edgephy-us)
+        s["us_enable"] = 0                     # (downstream only: a 7010, or --no-edgephy-us)
     if p.get("ep_att") is not None:
         s["att"] = f"{p['ep_att']:.2f}"
     return s
@@ -281,17 +218,16 @@ def describe(p, r):
     return (f"edge PHY {p['ep_host']} : DS {len(p['ep_slots'])} canaux à partir de {p['ep_freq0'] / 1e6:.3f} MHz "
             f"(masque {p['ep_mask']:#x}), {p['qams'][0]}-QAM, {r['sample_rate'] / 1e6:.3f} MS/s, "
             f"{r['samples_per_group']} éch./groupe ; "
-            + ((f"US {p['ep_us_freq'] / 1e6:.2f} MHz démodulé par la carte ; " if p.get("ep_us_mode") == "bursts" else
-                f"US {p['ep_us_freq'] / 1e6:.2f} MHz à {r['sample_rate'] / US_DECIM / 1e6:.3f} MS/s ; ")
-               if p.get("ep_us_freq") else "pas de montant (--no-edgephy-us) ; ")
+            + (f"US {p['ep_us_freq'] / 1e6:.2f} MHz démodulé par la carte ; " if p.get("ep_us_freq")
+               else "descendant seul ; ")
             + (f"atténuation {att:.2f} dB" if att is not None else
                "atténuation laissée telle quelle (89,75 dB au démarrage de la carte : rien sur le câble)"))
 
 
-def edgephy_main(p, pk, ring, q, stop_ev, log):
+def edgephy_main(p, pk, q, stop_ev, log):
     """The radio process's loop with an edge PHY board (radio_main calls it, p["driver"] ==
     "edgephy"): same messages to the MAC process as with a B210 ('started', 'status', 'log',
-    'fatal'). pk: the PacketRing of TS blocks; ring: the upstream SampleRing (None: transmit only)."""
+    'fatal'), 'started' with the time base of the board too. pk: the PacketRing of TS blocks."""
     host = p["ep_host"]
     ports = p.get("ep_ports", (DATA_PORT, CTL_PORT, US_PORT))
     mcr, t_start = p["mcr"], p["t_start"]
@@ -337,12 +273,6 @@ def edgephy_main(p, pk, ring, q, stop_ev, log):
     sd = bind_iface(socket.socket(socket.AF_INET, socket.SOCK_DGRAM), iface)
     sd.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 << 20)
     data_addr = (host, ports[0])
-    us = None
-    if ring is not None and p.get("ep_us_freq"):
-        us = bind_iface(socket.socket(socket.AF_INET, socket.SOCK_DGRAM), iface)
-        us.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 32 << 20)
-        us.bind(("", ports[2]))
-        us.settimeout(0.2)
     # time base: the MAC's block 0 = group n0, t_start ahead; device tick = board tick - base
     now = time.perf_counter()
     n0 = math.ceil((ctl.tick_at(now) + t_start * mcr - T0) / G)
@@ -350,98 +280,17 @@ def edgephy_main(p, pk, ring, q, stop_ev, log):
     tick0 = round(t_start * mcr)
     base = air0 - tick0
     counters = dict(U=0, L=0, O=0, sent=0, skipped=0)
-    st = dict(m_min=float("inf"), gap_ms=0.0, last_push=None, board=r)
+    st = dict(m_min=float("inf"), board=r)
+
     def wall_of_air0():
         """Unix time of the board tick air0 (device tick tick0: TX sample 0), on its clock as fitted now."""
         return time.time() + (air0 - ctl.tick_at(time.perf_counter())) / mcr
 
     wall0 = wall_of_air0()
     q.put(("started", wall0, base))
-    rx_how = ("UDP " + str(ports[2]) if us else "par la carte (processus MAC)" if p.get("ep_us_mode") == "bursts"
-              else "aucune")
+    rx_how = "démodulée par la carte (processus MAC)" if p.get("ep_us_freq") else "aucune"
     log(f"[EDGEPHY] émission : bloc 0 = groupe {n0} (tick {air0}), {gpb} groupes par bloc, avance "
         f"{lead_s * 1e3:.0f} ms ; réception montante {rx_how}")
-
-    noise = NoiseFill()
-
-    def seed_noise():
-        """The board's own noise floor (/status us.squelch.floor_dbfs, its 8-bit output): the level
-        of the fill before the first burst has shown one (a lone first burst, its window all zeros
-        around it, would be missed)."""
-        if noise.power is not None or not p.get("ep_http", HTTP_PORT):
-            return
-        try:
-            f = status_text(host, p.get("ep_http", HTTP_PORT))["us"]["squelch"]["floor_dbfs"]
-            noise.power = 10 ** (float(f) / 10)
-            log(f"[EDGEPHY] bruit montant de la carte : {float(f):.1f} dBFS (remplissage du squelch)")
-        except Exception:                      # noqa: BLE001 - an older daemon, or no squelch
-            pass
-
-    if us is not None:
-        seed_noise()
-
-    def rx_loop():
-        """Upstream datagrams into the ring at their ticks; holes filled (NoiseFill). The ring also
-        moves on by itself up to the board's time less a margin: with the squelch a quiet channel
-        sends nothing at all, and the upstream receiver's windows would wait for samples that never
-        come (20,000 queued in 40 s on the board, 2026-11-11). A datagram arriving behind that
-        point is cut (its late part only), counted."""
-        last_seq, end = None, tick0             # device ticks: the ring starts at downstream sample 0
-        lag_max, t_lag = 0.0, time.monotonic()
-        margin = 0.030                          # s behind the board's clock (>> its block + network)
-        us.settimeout(0.005)
-        while not stop.is_set():
-            try:
-                d = us.recv(65536)
-            except socket.timeout:
-                d = None
-            except OSError:
-                return
-            if d is not None:
-                u = parse_us(d)
-                if u is not None:
-                    seq, tick, flags, _gaps, _lost, x = u
-                    if last_seq is not None and seq != (last_seq + 1) & 0xFFFFFFFF:
-                        counters["O"] += 1
-                    last_seq = seq
-                    dt = tick - base
-                    lag = (ctl.tick_at(time.perf_counter()) - tick - US_DECIM * x.size) / mcr
-                    lag_max = max(lag_max, lag)
-                    if dt + US_DECIM * x.size > end:
-                        if dt < end:            # partly behind the ring's end already
-                            k = -(-(end - dt) // US_DECIM)
-                            x, dt = x[k:], dt + US_DECIM * k
-                            counters["us_cut"] = counters.get("us_cut", 0) + 1
-                        elif dt > end:          # samples the board did not send (squelch) or lost
-                            if flags & US_FLAG_GATED:
-                                noise.observe(x)    # (the block before a burst: noise only)
-                            _fill(end, (dt - end) // US_DECIM)
-                        ring.push(dt, x)
-                        end = dt + US_DECIM * x.size
-                        now_p = time.monotonic()
-                        if st["last_push"] is not None and not flags & US_FLAG_GATED:
-                            st["gap_ms"] = max(st["gap_ms"], (now_p - st["last_push"]) * 1e3)
-                        st["last_push"] = now_p
-                    else:
-                        counters["us_cut"] = counters.get("us_cut", 0) + 1
-            horizon = ctl.tick_at(time.perf_counter()) - base - margin * mcr
-            if horizon - end >= US_DECIM * 512:
-                n = int((horizon - end) // US_DECIM)
-                _fill(end, n)
-                end += US_DECIM * n
-            if time.monotonic() - t_lag > 10:
-                t_lag = time.monotonic()
-                if lag_max * 2 > margin:        # the board's datagrams later than planned
-                    margin = min(0.2, 2 * lag_max)
-                    log(f"[EDGEPHY] montant : datagrammes jusqu'à {lag_max * 1e3:.1f} ms après leur heure, "
-                        f"marge portée à {margin * 1e3:.0f} ms")
-                lag_max = 0.0
-
-    def _fill(at, n):
-        if n <= 0:
-            return
-        f = noise.samples(n)
-        ring.push(at, f if f is not None else np.zeros(n, np.complex64))
 
     def ctl_loop():
         nonlocal T0, epoch
@@ -459,8 +308,6 @@ def edgephy_main(p, pk, ring, q, stop_ev, log):
                 stop.set()
                 return
             st["board"] = rr
-            if us is not None:
-                seed_noise()
             d = {k: rr[k] - prev[k] for k in ("fpga_nulls", "fpga_late", "rx_late", "dac_underflows")}
             counters["U"] += d["dac_underflows"]
             if (any(d.values()) and time.monotonic() - last_log > 5) or time.monotonic() - last_log > 300:
@@ -476,8 +323,6 @@ def edgephy_main(p, pk, ring, q, stop_ev, log):
         stop.set()
 
     workers = [threading.Thread(target=f, daemon=True) for f in (ctl_loop, watch_stop)]
-    if us is not None:
-        workers.append(threading.Thread(target=rx_loop, daemon=True))
     for t in workers:
         t.start()
     t_status = time.monotonic()
@@ -506,9 +351,8 @@ def edgephy_main(p, pk, ring, q, stop_ev, log):
             counters["sent"] += gpb
             if time.monotonic() - t_status > 1.0:
                 t_status = time.monotonic()
-                gap, st["gap_ms"] = st["gap_ms"], 0.0
                 q.put(("status", dict(U=counters["U"], L=counters["L"], L_ms=counters["L"] * g_s * 1e3,
-                                      O=counters["O"], gap_ms=gap, margin_ms=st["m_min"] * 1e3,
+                                      O=counters["O"], gap_ms=0.0, margin_ms=st["m_min"] * 1e3,
                                       wall0=wall_of_air0())))
                 st["m_min"] = float("inf")
     finally:
@@ -518,8 +362,6 @@ def edgephy_main(p, pk, ring, q, stop_ev, log):
         if counters["L"]:
             log(f"!! edge PHY : {counters['L']} groupes envoyés trop tard (~{counters['L'] * g_s * 1e3:.0f} ms de downstream)")
         sd.close()
-        if us is not None:
-            us.close()
         ctl.close()
 
 

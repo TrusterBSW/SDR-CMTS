@@ -50,7 +50,7 @@ from cmts import docsis_mac as mac
 from cmts import cdsp, edgephy, hoststate, modeminfo, netpkt, tomlconf
 from cmts.bridge import TapFeed, BondedForwarder, TapBridge, ensure_tap
 from cmts.downstream import CoDel, DownstreamMux, SecondaryMux, SYMRATE
-from cmts.edge_upstream import EdgeBoard, EdgeUpstream
+from cmts.edge_upstream import EdgeBoard, EdgeUpstream, NoUpstream
 from cmts.j83a import PulseShaper
 from cmts.pcap import PcapWriter
 from cmts.sdrdev import BLADERF2_RX_MIN_HZ, TX_CAL_RX_BW
@@ -205,16 +205,20 @@ def edgephy_check(a):
     # its RX LO stops at 70 MHz and the channel must stay within ~17 MHz of it
     if not 53e6 <= a.us_freq <= 65e6:
         sys.exit(f"--sdr edgephy : canal montant entre 53 et 65 MHz (--us-freq {a.us_freq / 1e6:.2f} MHz)")
-    # which board: the 7010 image "docsis" sends the upstream samples, the 7020 image "cmts"
-    # demodulates them itself (cmts/edge_upstream.py)
-    a.edgephy_kind = "samples"
+    # which board: the 7020 image "cmts" demodulates the upstream itself (cmts/edge_upstream.py);
+    # any other (a 7010) is downstream only
+    a.edgephy_kind = "ds-only"
     if a.edgephy_us and not a.sim:
         http = edgephy.ports()[3]
         try:
             a.edgephy_kind = edgephy.board_kind(a.edgephy_host, http)
         except OSError as e:
             sys.exit(f"--sdr edgephy : pas de réponse HTTP de la carte {a.edgephy_host}:{http} ({e}) ; "
-                     f"image chargée ? (sh /boot/bascule.sh cmts, ou docsis)")
+                     f"image chargée ? (sh /boot/bascule.sh cmts)")
+        if a.edgephy_kind != "bursts":
+            a.edgephy_kind = "ds-only"
+            log(f"!! edge PHY {a.edgephy_host} : pas de récepteur de rafales montantes (pas l'image « cmts » du "
+                f"Fishball 7020) : descendant seul, aucun modem ne pourra se caler")
     if a.edgephy_kind == "bursts" and abs(a.us_rate * US_SYM_UNIT - 5.12e6) > 1:
         sys.exit(f"--sdr edgephy : la carte ne démodule que 5,12 Msym/s (--us-rate 32, pas "
                  f"{a.us_rate * US_SYM_UNIT / 1e6:.2f} Msym/s)")
@@ -286,6 +290,8 @@ def build(a, log=print):
         board = EdgeBoard(a.edgephy_host, ctl_port, us_port, iface=a.edgephy_iface or None)
         rx = EdgeUpstream(board, tb, mux.ms_counts, core.on_burst, symrate=symrate, im_slack_us=a.im_slack_us,
                           log=log)
+    elif getattr(a, "sdr", "b210") == "edgephy":
+        rx = NoUpstream()                      # a board that only transmits (a 7010, or --no-edgephy-us)
     elif a.us_process and not a.sim:           # upstream worker in its own process (cmts/usproc.py)
         rx = RemoteUpstream(mcr / decim, decim, symrate, tb, mux.ms_counts, core.on_burst, a.us_mode,
                             {"qpsk": 2, "16qam": 4, "64qam": 6}[a.us_mod], log=log, **rx_kw)
@@ -1191,7 +1197,7 @@ def run_split(a, mux, core, rx, tb, mcr, decim, pcap, wall0, args, fs_tx, chans,
     their own (cmts/radio.py); this process keeps the MAC layer, the bridge and builds the TS
     packets of every channel. Same time base and start sequence as the single-process loop."""
     from cmts.radio import RadioProcess
-    if not isinstance(rx, (RemoteUpstream, EdgeUpstream)):
+    if not isinstance(rx, (RemoteUpstream, EdgeUpstream, NoUpstream)):
         sys.exit("--radio-process : avec --us-process uniquement (la réception écrit dans l'anneau partagé)")
     if a.tx_dc_cal:
         log("!! --tx-dc-cal ignoré avec --radio-process")
@@ -1241,8 +1247,7 @@ def run_split(a, mux, core, rx, tb, mcr, decim, pcap, wall0, args, fs_tx, chans,
             # TS blocks: no USB buffer behind it, the blocks wait here until their air time
             f0, slots, mask = edgephy.ds_plan(fr)
             params.update(ep_host=a.edgephy_host, ep_att=a.edgephy_att, ep_freq0=f0, ep_slots=slots,
-                          ep_mask=mask, ep_us_freq=a.us_freq if a.edgephy_us else None,
-                          ep_us_mode=getattr(a, "edgephy_kind", "samples"),
+                          ep_mask=mask, ep_us_freq=a.us_freq if isinstance(rx, EdgeUpstream) else None,
                           ep_iface=a.edgephy_iface or None, pk_shape=(len(g), a.block, 2 + a.tx_queue))
             if os.environ.get("SDR_CMTS_EDGEPHY_PORTS"):    # (tests: data, control, upstream, HTTP)
                 ports = edgephy.ports()
@@ -1336,6 +1341,7 @@ def run_split(a, mux, core, rx, tb, mcr, decim, pcap, wall0, args, fs_tx, chans,
     for r in rxs:
         r.start()                                 # the time base is final from here on
     log(("réception montante démodulée par la carte edge PHY (cmts/edge_upstream.py)" if isinstance(rx, EdgeUpstream)
+         else "pas de réception montante (edge PHY en descendant seul)" if isinstance(rx, NoUpstream)
          else "réception montante dans un processus séparé (cmts/usproc.py)")
         + (f", un par canal ({len(rxs)})" if len(rxs) > 1 else "")
         + f" ; radio : pid {', '.join(str(rp.pid) for rp in radios)}")
@@ -1421,8 +1427,6 @@ def run_usrp(a):
     os.environ.setdefault("UHD_LOG_FASTPATH_DISABLE", "1")
     if a.sdr != "b210" and not a.radio_process:
         sys.exit(f"--sdr {a.sdr} : avec --radio-process uniquement")
-    if a.sdr == "edgephy" and not a.us_process:
-        sys.exit("--sdr edgephy : avec --us-process uniquement (la réception écrit dans l'anneau partagé)")
     mux, core, rx, tb, mcr, decim = build(a, log)
     wall0 = [time.time()]                       # Unix time of DOCSIS timestamp 0, set at start
     pcap = attach_pcap(a.pcap, mux, rx, lambda ts: wall0[0] + ts / TS_RATE) if a.pcap else None
@@ -1820,8 +1824,9 @@ def parser():
                    help="--sdr edgephy: network interface towards the board (e.g. enp4s0), when another link "
                         "(Wi-Fi) is on the same subnet")
     g.add_argument("--edgephy-us", action=argparse.BooleanOptionalAction, default=True,
-                   help="--sdr edgephy: the upstream channel through the board; --no-edgephy-us: downstream "
-                        "only (no modem can range: transmit tests)")
+                   help="--sdr edgephy: the upstream channel demodulated by the board (Fishball 7020, image "
+                        "\"cmts\"); --no-edgephy-us, or a board without it (Fishball 7010): downstream only (no "
+                        "modem can range there)")
     g.add_argument("--sdr-args", default="",
                    help="--sdr bladerf: libbladeRF device identifier (\"\" = the first one, \"*:serial=...\")")
     g.add_argument("--args", default="type=b200", help="UHD device args")
