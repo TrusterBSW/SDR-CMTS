@@ -129,5 +129,24 @@ out, fixed, bad = cdsp.rs_decode_many(cwb, [224, 224, 60], 16)
 check("RS de tous les mots de code en un appel", bad == -1 and fixed == 3 and out.tobytes() == b"".join(msgs))
 cwb[240:260] ^= 0xFF                                 # 20 bad bytes in codeword 1 (T = 8)
 check("RS en un appel : mot de code non corrigible repéré", cdsp.rs_decode_many(cwb, [224, 224, 60], 16)[2] == 1)
+# shortened last codeword with errors, followed by noise (the end of an MTC segment): the length
+# needing the fewest corrections, not the longest that decodes (e bytes too long decode with e more)
+rng3 = np.random.default_rng(3)
+right = n_try = 0
+for _ in range(1000):
+    t = int(rng3.choice([5, 6, 8]))
+    k = int(rng3.integers(20, 200))
+    ne = int(rng3.integers(1, t))
+    msg = rng3.integers(0, 256, k).astype(np.uint8)
+    cw = np.frombuffer(cdsp.rs_encode(msg, 2 * t), np.uint8).copy()
+    for p in rng3.choice(cw.size, ne, replace=False):
+        cw[p] ^= int(rng3.integers(1, 256))
+    e = int(rng3.integers(1, t - ne + 1))            # noise bytes after it: e + ne <= t
+    raw = np.concatenate([cw, rng3.integers(1, 256, e).astype(np.uint8)])
+    got = cdsp.rs_find_last(raw, min(254 - 2 * t, k + e), 16, 2 * t)
+    n_try += 1
+    right += got is not None and got[0] == msg.tobytes() and got[1] == ne
+check("dernier mot raccourci avec erreurs puis du bruit : la bonne longueur (la moins corrigée)",
+      right >= 0.99 * n_try, f"{right}/{n_try}")
 print("PASS" if ok_all else "FAIL")
 sys.exit(0 if ok_all else 1)

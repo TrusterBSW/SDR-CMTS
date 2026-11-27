@@ -524,14 +524,27 @@ int rs_find_last(const uint8_t *buf, int nbuf, int lmax, int lmin, int nsym, int
         }
         if (best >= 0) { memcpy(msg_out, buf, best); return best; }
     }
+    /* errors in it: the length needing the fewest corrections (the longest of those). Not the
+     * longest that decodes: the real codeword c(x) followed by e bytes of noise is c(x) x^e plus
+     * e errors, itself a codeword, so a length e bytes too long decoded as soon as e plus the real
+     * errors stayed within t, the noise kept as data (2395 of 3000 random cases; found by the
+     * Fishball 7020 edge PHY session, whose FPGA does this, 2026-11-27). r = 1 cannot be beaten
+     * (0 is the pass above). */
+    int bestL = -1, bestr = 1 << 30;
     for (int L = lmax; L >= lmin; L--) {
         int n = L + nsym;
         if (n > 255 || n > nbuf) continue;
         memcpy(cw, buf, n);
         int r = rs_decode(cw, n, nsym, fcr);
-        if (r >= 0) { memcpy(msg_out, cw, L); *fixed = r; return L; }
+        if (r >= 0 && r < bestr) {
+            bestr = r; bestL = L;
+            memcpy(msg_out, cw, L);
+            if (r <= 1) break;
+        }
     }
-    return -1;
+    if (bestL < 0) return -1;
+    *fixed = bestr;
+    return bestL;
 }
 
 /* ------------------------------------------------------------------ matched filter

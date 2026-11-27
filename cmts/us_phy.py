@@ -751,14 +751,19 @@ class BurstDemod:
                 if got is None and cdsp.AVAILABLE:         # shortened: the burst ends here
                     got = cdsp.rs_find_last(raw[pos:], min(n_info, prof.fec_k) - 1, 16, n2)
                 elif got is None:
+                    # the length needing the fewest corrections, not the longest that decodes
+                    # (usdsp.c rs_find_last: a length e bytes too long decodes with e more)
                     for L in range(min(n_info, prof.fec_k) - 1, 15, -1):
                         if pos + L + n2 > len(raw):
                             continue
                         try:
-                            got = self._rs1(prof, raw[pos:pos + L + n2])
-                            break
+                            g = self._rs1(prof, raw[pos:pos + L + n2])
                         except ValueError:
-                            pass
+                            continue
+                        if got is None or g[1] < got[1]:
+                            got = g
+                            if g[1] == 0:
+                                break
                 if got is None:
                     if not msgs or not any(msgs):
                         raise _DecodeError("uncorrectable (bloc 0)", False)
