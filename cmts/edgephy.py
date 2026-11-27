@@ -20,7 +20,13 @@ Protocol (little-endian):
       The board sends the upstream to the address of the last query.
   upstream, UDP 1102, board -> PC: 32-byte header (US_HDR) then nsamp x (I, Q) int8 or int16;
       sample k <-> tick + 4 k.
-  HTTP 8080: /set?freq=&qam=&mask=&invert=&scale=&att=&us_freq=&us_enable=.
+  HTTP 8080: /set?freq=&qam=&mask=&invert=&scale=&att=&us_freq=&us_enable=&us_gate=.
+
+Two kinds of board (board_kind, from its /status): the Fishball 7010 image "docsis" sends the
+upstream samples (above, into the SampleRing, demodulated by sdr-cmts); the Fishball 7020 image
+"cmts" demodulates the upstream in its FPGA down to the MAC frames (US_GATE=3): the MAC process
+sends it one command per MAP interval and gets the frames back (cmts/edge_upstream.py), and this
+process only gives it the time base (base, and the board's clock every second).
 
 Time base: the CMTS keeps its device ticks (TX sample 0 at round(t_start x mcr)); here
 device tick = board tick - base, base chosen at start so that the MAC's block 0 begins with group
@@ -234,12 +240,35 @@ def configure(host, settings, port=HTTP_PORT, timeout=3.0):
         return r.read().decode("utf-8", "replace")
 
 
+def ports():
+    """(data, control, upstream, HTTP) ports of the board; SDR_CMTS_EDGEPHY_PORTS for the tests."""
+    import os
+    if os.environ.get("SDR_CMTS_EDGEPHY_PORTS"):
+        v = [int(x) for x in os.environ["SDR_CMTS_EDGEPHY_PORTS"].split(",")]
+        return tuple(v[:4])
+    return DATA_PORT, CTL_PORT, US_PORT, HTTP_PORT
+
+
+def board_kind(host, port=HTTP_PORT, timeout=3.0):
+    """'bursts': the board demodulates the upstream itself (7020 image "cmts": its /status has
+    us.bursts.present = 1); 'samples': it sends the upstream samples (7010 image "docsis", or a
+    /status that is not JSON). Raises OSError when the board does not answer."""
+    st = status_text(host, port, timeout)
+    if isinstance(st, dict):
+        b = (st.get("us") or {}).get("bursts") or {}
+        if isinstance(b, dict) and b.get("present"):
+            return "bursts"
+    return "samples"
+
+
 def board_settings(p):
     """The /set parameters for the radio parameters p (sdr_cmts.py run_split)."""
     s = dict(freq=int(round(p["ep_freq0"])), qam=p["qams"][0], mask=p["ep_mask"], invert=int(bool(p["invert"])),
              scale=f"{p['scale']:.4f}")
     if p.get("ep_us_freq"):
         s.update(us_freq=int(round(p["ep_us_freq"])), us_enable=1)
+        if p.get("ep_us_mode") == "bursts":
+            s["us_gate"] = 3                   # (7020 image: the bursts' results, no samples)
     else:
         s["us_enable"] = 0                     # (downstream only: --no-edgephy-us)
     if p.get("ep_att") is not None:
@@ -252,7 +281,8 @@ def describe(p, r):
     return (f"edge PHY {p['ep_host']} : DS {len(p['ep_slots'])} canaux à partir de {p['ep_freq0'] / 1e6:.3f} MHz "
             f"(masque {p['ep_mask']:#x}), {p['qams'][0]}-QAM, {r['sample_rate'] / 1e6:.3f} MS/s, "
             f"{r['samples_per_group']} éch./groupe ; "
-            + (f"US {p['ep_us_freq'] / 1e6:.2f} MHz à {r['sample_rate'] / US_DECIM / 1e6:.3f} MS/s ; "
+            + ((f"US {p['ep_us_freq'] / 1e6:.2f} MHz démodulé par la carte ; " if p.get("ep_us_mode") == "bursts" else
+                f"US {p['ep_us_freq'] / 1e6:.2f} MHz à {r['sample_rate'] / US_DECIM / 1e6:.3f} MS/s ; ")
                if p.get("ep_us_freq") else "pas de montant (--no-edgephy-us) ; ")
             + (f"atténuation {att:.2f} dB" if att is not None else
                "atténuation laissée telle quelle (89,75 dB au démarrage de la carte : rien sur le câble)"))
@@ -321,10 +351,16 @@ def edgephy_main(p, pk, ring, q, stop_ev, log):
     base = air0 - tick0
     counters = dict(U=0, L=0, O=0, sent=0, skipped=0)
     st = dict(m_min=float("inf"), gap_ms=0.0, last_push=None, board=r)
-    wall0 = time.time() + (air0 - ctl.tick_at(time.perf_counter())) / mcr
-    q.put(("started", wall0))
+    def wall_of_air0():
+        """Unix time of the board tick air0 (device tick tick0: TX sample 0), on its clock as fitted now."""
+        return time.time() + (air0 - ctl.tick_at(time.perf_counter())) / mcr
+
+    wall0 = wall_of_air0()
+    q.put(("started", wall0, base))
+    rx_how = ("UDP " + str(ports[2]) if us else "par la carte (processus MAC)" if p.get("ep_us_mode") == "bursts"
+              else "aucune")
     log(f"[EDGEPHY] émission : bloc 0 = groupe {n0} (tick {air0}), {gpb} groupes par bloc, avance "
-        f"{lead_s * 1e3:.0f} ms ; réception montante {'UDP ' + str(ports[2]) if us else 'aucune'}")
+        f"{lead_s * 1e3:.0f} ms ; réception montante {rx_how}")
 
     noise = NoiseFill()
 
@@ -472,7 +508,8 @@ def edgephy_main(p, pk, ring, q, stop_ev, log):
                 t_status = time.monotonic()
                 gap, st["gap_ms"] = st["gap_ms"], 0.0
                 q.put(("status", dict(U=counters["U"], L=counters["L"], L_ms=counters["L"] * g_s * 1e3,
-                                      O=counters["O"], gap_ms=gap, margin_ms=st["m_min"] * 1e3)))
+                                      O=counters["O"], gap_ms=gap, margin_ms=st["m_min"] * 1e3,
+                                      wall0=wall_of_air0())))
                 st["m_min"] = float("inf")
     finally:
         stop.set()

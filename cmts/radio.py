@@ -212,6 +212,8 @@ class RadioProcess:
         self.failed = None
         self.dropped = self.dropped_logged = 0   # blocks a follower missed (ring full)
         self.wall0 = None                      # Unix time of TX sample 0 on the air
+        self.base = None                       # edge PHY: board tick = device tick + base
+        self.wall0_live = None                 # edge PHY: wall0 on the board's clock as refitted each second
         self._agg = {}                         # TX/RX counters since the last status line
         self.last = {}
         self._lock = threading.Lock()
@@ -255,8 +257,12 @@ class RadioProcess:
                     agg.update(U=st["U"], L=st["L"], L_ms=st["L_ms"], O=st["O"])
                     agg["gap_ms"] = max(agg.get("gap_ms", 0.0), st["gap_ms"])
                     agg["margin_ms"] = min(agg.get("margin_ms", float("inf")), st["margin_ms"])
+                if "wall0" in st:
+                    self.wall0_live = st["wall0"]
             elif kind == "started":
-                self.wall0 = rest[0]
+                self.wall0 = self.wall0_live = rest[0]
+                if len(rest) > 1:
+                    self.base = rest[1]
                 self.started.set()
             elif kind == "fatal":
                 self.failed = rest[0]

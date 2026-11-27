@@ -9,6 +9,7 @@
     what puts the MAC's block 0 on group n0 (sample k of a datagram = its tick + 4 k), a lost
     datagram counted and its samples left as zeros;
   - a restarted board core (new T0) stops the radio process (fatal) instead of drifting."""
+import collections
 import os
 import socket
 import struct
@@ -75,6 +76,8 @@ class Board:
         self.u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.gated, self.silent, self.us_origin, self.rng = False, False, None, np.random.default_rng(2)
         self.us_seq, self.us_skip = 0, {1300}  # one "lost" (~0.25 s in: after the ring started)
+        self.bursts = False                    # 7020 image: commands in, results out, no samples
+        self.ephm, self.ephm_from = [], set()
         for f in (self._ctl, self._data, self._us):
             threading.Thread(target=f, daemon=True).start()
 
@@ -84,12 +87,25 @@ class Board:
     def _ctl(self):
         while not self.stop.is_set():
             try:
-                d, addr = self.c.recvfrom(64)
+                d, addr = self.c.recvfrom(65536)
             except socket.timeout:
                 continue
             except OSError:
                 return
             magic, nonce = struct.unpack("<IQ", d[:12])
+            if magic == 0x4D485045 and self.bursts:      # "EPHM": every command answered "nothing found"
+                self.ephm_from.add(addr)
+                n, t = struct.unpack_from("<I", d, 4)[0], self.tick()
+                rs = []
+                for i in range(n):
+                    w = struct.unpack_from("<24I", d, 8 + 96 * i)
+                    self.ephm.append((t, w))
+                    rs.append(struct.pack("<8Q", 0x31525355 | 1 << 32 | (w[0] >> 20 & 7) << 44 | (w[0] & 0xFFFF) << 48,
+                                          0, 8, 0, 0, 0, 0, 0))
+                r = b"".join(rs)                # (one result message after the other in one datagram)
+                self.u.sendto(struct.pack("<6I", 0x42485045, len(self.ephm), len(self.ephm), 0, len(r), 0) + r,
+                              (addr[0], PORTS[2]))
+                continue
             if magic != ep.MAGIC_QUERY:
                 continue
             self.peer = addr[0]
@@ -114,7 +130,7 @@ class Board:
         nxt = None
         while not self.stop.is_set():
             time.sleep(0.002)
-            if self.peer is None:
+            if self.peer is None or self.bursts:
                 continue
             if nxt is None:
                 nxt = self.us_origin = self.tick() // 4 * 4
@@ -299,6 +315,7 @@ import tempfile                                        # noqa: E402
 
 HTTP = 48080
 sets = []
+status_json = [b"ok"]                                 # /status: not JSON = the 7010 image (samples)
 
 
 class H(http.server.BaseHTTPRequestHandler):
@@ -306,7 +323,7 @@ class H(http.server.BaseHTTPRequestHandler):
         sets.append(self.path)
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(b"ok")
+        self.wfile.write(status_json[0] if self.path.startswith("/status") else b"ok")
 
     def log_message(self, *a):
         pass
@@ -317,20 +334,26 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 board = Board()
 env = dict(os.environ, SDR_CMTS_EDGEPHY_PORTS=",".join(map(str, PORTS + (HTTP,))))
 HERE = os.path.dirname(os.path.abspath(__file__))
-with tempfile.TemporaryDirectory() as d:
-    pr = subprocess.Popen([sys.executable, os.path.join(HERE, "..", "sdr_cmts.py"), "--sdr", "edgephy",
-                           "--edgephy-host", "127.0.0.1", "--ds-channels", "4", "--tap", "none",
-                           "--status-http", "none", "--no-performance", "--no-irq-herd", "--rt-prio", "0",
-                           "--color", "never", "--log", "none", "--cpus", "all"],
-                          cwd=d, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    time.sleep(10)
-    n_mid = len(board.groups)
-    pr.send_signal(signal.SIGINT)
-    try:
-        out, _ = pr.communicate(timeout=30)
-    except subprocess.TimeoutExpired:
-        pr.kill()
-        out, _ = pr.communicate()
+
+
+def run_cmts(seconds=10):
+    with tempfile.TemporaryDirectory() as d:
+        pr = subprocess.Popen([sys.executable, os.path.join(HERE, "..", "sdr_cmts.py"), "--sdr", "edgephy",
+                               "--edgephy-host", "127.0.0.1", "--ds-channels", "4", "--tap", "none",
+                               "--status-http", "none", "--no-performance", "--no-irq-herd", "--rt-prio", "0",
+                               "--color", "never", "--log", "none", "--cpus", "all"],
+                              cwd=d, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        time.sleep(seconds)
+        pr.send_signal(signal.SIGINT)
+        try:
+            out, _ = pr.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            pr.kill()
+            out, _ = pr.communicate()
+    return pr, out
+
+
+pr, out = run_cmts()
 if "/dev/shm trop petit" in out:
     print("SKIP (/dev/shm trop petit)")
     sys.exit(0)
@@ -347,6 +370,32 @@ check("CMTS complet : la carte reçoit SYNC/MAP (PID 0x1FFE) sur l'emplacement d
 check("CMTS complet : ni erreur ni trace", "Traceback" not in out and "fatal" not in out.lower()
       and "edge PHY" in out and "[EDGEPHY] émission" in out, out[-600:] if "Traceback" in out else "")
 check("CMTS complet : arrêt propre (Ctrl+C)", pr.returncode == 0, f"code {pr.returncode}")
+board.close()
+
+# ---------------------------------------------------------------- the whole CMTS, upstream demodulated by the board
+# (Fishball 7020 image "cmts": /status says us.bursts.present; cmts/edge_upstream.py in the MAC process)
+time.sleep(0.5)
+sets.clear()
+status_json[0] = b'{"us":{"present":1,"channels":1,"bursts":{"present":1,"commands":0}}}'
+board = Board()
+board.bursts = True
+pr, out = run_cmts(8)
+gs = sorted(board.groups)
+cont = bool(gs) and gs == list(range(gs[0], gs[0] + len(gs)))
+iucs = collections.Counter(w[0] >> 16 & 7 for _, w in board.ephm)           # (bits per symbol of each command)
+check("carte 7020 : montant démodulé par la carte annoncé, réglage us_gate=3",
+      "démodulée par la carte" in out and any("us_gate=3" in x for x in sets), str(sets)[:200])
+check("carte 7020 : descendant inchangé (groupes continus)", cont and len(gs) > 0.8 * 7 * ep.FS / board.G,
+      f"{len(gs)} groupes" + ("" if cont and len(gs) > 0.8 * 7 * ep.FS / board.G else "\n" + out[-3000:]))
+ticks = [w[1] | w[2] << 32 for _, w in board.ephm]
+ahead = [((w[1] | w[2] << 32) - t) / ep.FS * 1e3 for t, w in board.ephm[len(board.ephm) // 2:]]
+check("carte 7020 : commandes EPHM des intervalles des MAP, dans l'ordre du temps, depuis le processus MAC",
+      len(board.ephm) > 100 and ticks == sorted(ticks) and len(board.ephm_from) == 1,
+      f"{len(board.ephm)} commandes, {dict(iucs)} (bits/symbole), sources {board.ephm_from}")
+check("carte 7020 : chaque fenêtre arrive avant son heure sur l'horloge de la carte (base), < 100 ms d'avance",
+      bool(ahead) and -1.5 < min(ahead) and max(ahead) < 100, f"avance {min(ahead):.1f} à {max(ahead):.1f} ms" if ahead else "")
+check("carte 7020 : ni erreur ni trace, arrêt propre", "Traceback" not in out and "fatal" not in out.lower()
+      and pr.returncode == 0, out[-600:] if "Traceback" in out else f"code {pr.returncode}")
 board.close()
 srv.shutdown()
 print("PASS" if ok_all else "FAIL")

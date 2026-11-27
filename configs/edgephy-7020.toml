@@ -1,0 +1,29 @@
+# The Fishball 7020 edge PHY (xc7z020 + AD9363), image "cmts": the downstream as with the 7010
+# (J.83-A on 4 adjacent DS in its FPGA, configs/edgephy.toml), and the upstream demodulated by its
+# FPGA down to the MAC frames (cmts/edge_upstream.py): no upstream samples on the network, the PC
+# runs the MAC only. sdr-cmts finds the image from the board's /status (us.bursts.present).
+# The board must run its "cmts" image (sh /boot/bascule.sh cmts, then a reboot).
+#   python3 sdr_cmts.py --all-in-one --config configs/edgephy-7020.toml
+# It starts silent (attenuation 89.75 dB): set edgephy_att only on a closed coax, never on a live
+# operator network.
+
+[radio]
+sdr = "edgephy"
+edgephy_host = "10.5.1.96"
+# edgephy_att = 40          # TX attenuation (dB); unset = left as it is on the board
+# edgephy_iface = "enp4s0"  # when another link (Wi-Fi) is on the board's subnet
+
+[downstream]
+freq = 306e6                # primary; 4 channels "around": 298-322 MHz
+ds_channels = 4
+
+[upstream]
+us_channels = 1             # one channel demodulated by the board, 53-65 MHz
+us_freq = 60e6
+us_mode = "atdma"           # QPSK preambles only in its FPGA (no DOCSIS 1.x 16-QAM preamble)
+us_rate = 32                # 5.12 Msym/s, the only rate it demodulates
+us_target = -20             # dBFS of the ranged bursts at its ADC (the 7010's -12 was its 8-bit
+                            # output, +8 dB of digital gain: the same level)
+
+[provisioning]
+dns = "1.1.1.1"

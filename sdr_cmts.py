@@ -50,6 +50,7 @@ from cmts import docsis_mac as mac
 from cmts import cdsp, edgephy, hoststate, modeminfo, netpkt, tomlconf
 from cmts.bridge import TapFeed, BondedForwarder, TapBridge, ensure_tap
 from cmts.downstream import CoDel, DownstreamMux, SecondaryMux, SYMRATE
+from cmts.edge_upstream import EdgeBoard, EdgeUpstream
 from cmts.j83a import PulseShaper
 from cmts.pcap import PcapWriter
 from cmts.sdrdev import BLADERF2_RX_MIN_HZ, TX_CAL_RX_BW
@@ -204,6 +205,19 @@ def edgephy_check(a):
     # its RX LO stops at 70 MHz and the channel must stay within ~17 MHz of it
     if not 53e6 <= a.us_freq <= 65e6:
         sys.exit(f"--sdr edgephy : canal montant entre 53 et 65 MHz (--us-freq {a.us_freq / 1e6:.2f} MHz)")
+    # which board: the 7010 image "docsis" sends the upstream samples, the 7020 image "cmts"
+    # demodulates them itself (cmts/edge_upstream.py)
+    a.edgephy_kind = "samples"
+    if a.edgephy_us and not a.sim:
+        http = edgephy.ports()[3]
+        try:
+            a.edgephy_kind = edgephy.board_kind(a.edgephy_host, http)
+        except OSError as e:
+            sys.exit(f"--sdr edgephy : pas de réponse HTTP de la carte {a.edgephy_host}:{http} ({e}) ; "
+                     f"image chargée ? (sh /boot/bascule.sh cmts, ou docsis)")
+    if a.edgephy_kind == "bursts" and abs(a.us_rate * US_SYM_UNIT - 5.12e6) > 1:
+        sys.exit(f"--sdr edgephy : la carte ne démodule que 5,12 Msym/s (--us-rate 32, pas "
+                 f"{a.us_rate * US_SYM_UNIT / 1e6:.2f} Msym/s)")
 
 
 def build(a, log=print):
@@ -266,7 +280,13 @@ def build(a, log=print):
     tb = Timebase(mcr, 0, a.sps)
     rx_kw = dict(gate_db=a.gate_db, save_dir=a.save_bursts, im_slack_us=a.im_slack_us,
                  ko_dir=None if a.sim else "captures/bursts_ko", decode_threads=us_decode_threads(a))
-    if a.us_process and not a.sim:             # upstream worker in its own process (cmts/usproc.py)
+    if getattr(a, "edgephy_kind", None) == "bursts":
+        # the board demodulates (Fishball 7020, image "cmts"): commands per MAP interval, frames back
+        _, ctl_port, us_port, _ = edgephy.ports()
+        board = EdgeBoard(a.edgephy_host, ctl_port, us_port, iface=a.edgephy_iface or None)
+        rx = EdgeUpstream(board, tb, mux.ms_counts, core.on_burst, symrate=symrate, im_slack_us=a.im_slack_us,
+                          log=log)
+    elif a.us_process and not a.sim:           # upstream worker in its own process (cmts/usproc.py)
         rx = RemoteUpstream(mcr / decim, decim, symrate, tb, mux.ms_counts, core.on_burst, a.us_mode,
                             {"qpsk": 2, "16qam": 4, "64qam": 6}[a.us_mod], log=log, **rx_kw)
     else:
@@ -278,6 +298,8 @@ def build(a, log=print):
         # takes the channel out of the wideband stream, away from an LO that cannot go below 70 MHz)
         rx, decim = build_us_bonding(a, mux, core, tb, mcr, symrate, rx_kw, log)
         mux.on_grants = lambda g: rx.add_grants(core.mark_grants(g))     # segment grants flagged
+    elif isinstance(rx, EdgeUpstream):
+        mux.on_grants = lambda g: rx.add_grants(core.mark_grants(g))     # (MTC segments on one channel)
     else:
         mux.on_grants = rx.add_grants
     mux.ack_ms = lambda: int(rx.processed_ts // mux.ms_counts)   # MAP Ack Time: upstream really processed
@@ -1169,7 +1191,7 @@ def run_split(a, mux, core, rx, tb, mcr, decim, pcap, wall0, args, fs_tx, chans,
     their own (cmts/radio.py); this process keeps the MAC layer, the bridge and builds the TS
     packets of every channel. Same time base and start sequence as the single-process loop."""
     from cmts.radio import RadioProcess
-    if not isinstance(rx, RemoteUpstream):
+    if not isinstance(rx, (RemoteUpstream, EdgeUpstream)):
         sys.exit("--radio-process : avec --us-process uniquement (la réception écrit dans l'anneau partagé)")
     if a.tx_dc_cal:
         log("!! --tx-dc-cal ignoré avec --radio-process")
@@ -1220,9 +1242,10 @@ def run_split(a, mux, core, rx, tb, mcr, decim, pcap, wall0, args, fs_tx, chans,
             f0, slots, mask = edgephy.ds_plan(fr)
             params.update(ep_host=a.edgephy_host, ep_att=a.edgephy_att, ep_freq0=f0, ep_slots=slots,
                           ep_mask=mask, ep_us_freq=a.us_freq if a.edgephy_us else None,
+                          ep_us_mode=getattr(a, "edgephy_kind", "samples"),
                           ep_iface=a.edgephy_iface or None, pk_shape=(len(g), a.block, 2 + a.tx_queue))
             if os.environ.get("SDR_CMTS_EDGEPHY_PORTS"):    # (tests: data, control, upstream, HTTP)
-                ports = [int(x) for x in os.environ["SDR_CMTS_EDGEPHY_PORTS"].split(",")]
+                ports = edgephy.ports()
                 params.update(ep_ports=tuple(ports[:3]), ep_http=ports[3])
         # 2 blocks of TS packets in flight, as the 2 blocks of symbols between encoder and shaper did
         radios.append(RadioProcess(params, rx.ring if r == 0 else None, len(g), a.block, params["pk_shape"][2], log,
@@ -1302,16 +1325,21 @@ def run_split(a, mux, core, rx, tb, mcr, decim, pcap, wall0, args, fs_tx, chans,
             log(f"!! {rp.name} : {rp.failed or 'pas démarrée en 10 s'} ; ses canaux descendants manquent")
     wall0[0] = radio.wall0
     tb.origin += round(t_start * mcr)             # TX sample 0 goes out at tick t_start * mcr
+    if isinstance(rx, EdgeUpstream):
+        # the board's time base, from the radio process (cmts/edgephy.py); DOCSIS time 0 = TX sample 0,
+        # on the board's clock as the radio process refits it every second
+        rx.set_clock(radio.base, lambda: radio.wall0_live)
     br = start_bridge(a, mux, core, stop, batched=True)
     feed_box[0] = getattr(br, "feed", None)
     board = start_status_page(a, web_info(a, chans, groups))
     rxs = getattr(rx, "all_channels", None) or [rx]
     for r in rxs:
         r.start()                                 # the time base is final from here on
-    log("réception montante dans un processus séparé (cmts/usproc.py)"
+    log(("réception montante démodulée par la carte edge PHY (cmts/edge_upstream.py)" if isinstance(rx, EdgeUpstream)
+         else "réception montante dans un processus séparé (cmts/usproc.py)")
         + (f", un par canal ({len(rxs)})" if len(rxs) > 1 else "")
         + f" ; radio : pid {', '.join(str(rp.pid) for rp in radios)}")
-    if a.cpus == "auto":
+    if a.cpus == "auto" and all(r.pid for r in rxs):
         log(split_cpus([r.pid for r in rxs], shared_pids=[rp.pid for rp in radios], tx_need=tx_cores(a),
                        mode=a.us_cpus, prio=a.rt_prio,
                        per_proc=2 if us_decode_threads(a) > 1 else 1))
@@ -1356,7 +1384,7 @@ def run_split(a, mux, core, rx, tb, mcr, decim, pcap, wall0, args, fs_tx, chans,
             rp.stop()
         for r in rxs:
             r.stop()
-        if not rx._own_ring:
+        if not rx._own_ring and rx.ring is not None:
             rx.ring.close()
         log("\narrêt; " + status_line(mux, core, rx))
         if pcap:
@@ -1781,7 +1809,8 @@ def parser():
                    help="the SDR: b210 (Ettus, UHD), bladerf (Nuand bladeRF 2.0 micro, libbladeRF; TX and RX at "
                         "the same rate: up to 3 DS + the upstream at 27.8 MS/s; TX1 to the modem, RX1 upstream) or "
                         "edgephy (an FPGA board over Ethernet doing J.83-A itself: up to 4 adjacent DS + 1 US, "
-                        "--edgephy-host; cmts/edgephy.py)")
+                        "--edgephy-host; cmts/edgephy.py; the Fishball 7020 image \"cmts\" also demodulates the "
+                        "upstream bursts, found from its /status: cmts/edge_upstream.py)")
     g.add_argument("--edgephy-host", default="",
                    help="--sdr edgephy: the board's address (UDP 1100-1102, HTTP 8080)")
     g.add_argument("--edgephy-att", type=float, default=None,

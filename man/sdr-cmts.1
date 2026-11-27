@@ -65,7 +65,7 @@ UHD USB send frame size (bytes; UHD's default 8176): larger frames, fewer USB su
 UHD receive frame size in bytes (UHD: 8176): half the USB transfers of the RX stream; 0 = UHD's (default: 16360)
 .TP
 \fB\-\-sdr\fR \fI{b210,bladerf,edgephy}\fR
-the SDR: b210 (Ettus, UHD), bladerf (Nuand bladeRF 2.0 micro, libbladeRF; TX and RX at the same rate: up to 3 DS + the upstream at 27.8 MS/s; TX1 to the modem, RX1 upstream) or edgephy (an FPGA board over Ethernet doing J.83\-A itself: up to 4 adjacent DS + 1 US, \-\-edgephy\-host; cmts/edgephy.py) (default: b210)
+the SDR: b210 (Ettus, UHD), bladerf (Nuand bladeRF 2.0 micro, libbladeRF; TX and RX at the same rate: up to 3 DS + the upstream at 27.8 MS/s; TX1 to the modem, RX1 upstream) or edgephy (an FPGA board over Ethernet doing J.83\-A itself: up to 4 adjacent DS + 1 US, \-\-edgephy\-host; cmts/edgephy.py; the Fishball 7020 image "cmts" also demodulates the upstream bursts, found from its /status: cmts/edge_upstream.py) (default: b210)
 .TP
 \fB\-\-edgephy\-host\fR \fIEDGEPHY_HOST\fR
 \-\-sdr edgephy: the board's address (UDP 1100\-1102, HTTP 8080)
@@ -379,7 +379,7 @@ the radio was lost while running (SDR unplugged): the service starts it again 15
 the bench of the sdr\-cmts service
 .TP
 .I /usr/share/sdr\-cmts/configs/
-example bench files: b210.toml, 2xb210.toml, bladerf.toml
+example bench files: b210.toml, 2xb210.toml, bladerf.toml, edgephy.toml (Fishball 7010), edgephy\-7020.toml
 .TP
 .I /var/lib/sdr\-cmts/captures/
 logs and captures of the service

@@ -1,0 +1,9 @@
+{
+ "about": "one multi command (contention window: word 4 bit 31) and the FPGA's answer (C simulation): 3 request bursts (SID 11, 12, 13) as status 0 with burst index 0..2 (word 6 bits 63:56), then status 1 index 3 (end of window)",
+ "cookie": 16,
+ "frames": [
+  "c402000b80be",
+  "c403000ce390",
+  "c404000d6f0d"
+ ]
+}

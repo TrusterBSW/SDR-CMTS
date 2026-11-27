@@ -1119,3 +1119,44 @@ T89, sur le CMTS du Xeon figé à chaque palier (un seul redémarrage par palier
 Sagem tient aussi à 2 ms. Défaut du CMTS laissé à 4 ms (T90). Vers 16:45, le modem SDR a vu le 306 MHz tomber à
 21 dB de MER sans changement côté CMTS ni carte edge PHY (repassée en image 4g à 16:38) : son récepteur B210 accroche
 parfois ainsi, contourné en décalant son OL RX de −8 MHz.
+
+## Le montant démodulé par l'edge PHY 7020 (27/11/2026)
+
+La session « Pluto-7020 » a fait du Fishball 7020 (xc7z020 + AD9363, image « cmts » de `bascule.sh`) un edge PHY
+complet : le descendant inchangé (même cœur J.83-A, mêmes EPH1 / EPHQ / `/set`), et le montant démodulé dans le FPGA
+jusqu'aux trames MAC (DDC, recherche du préambule, filtre adapté, égaliseur 11 prises appris par LMS, boucles de
+porteuse, d'horloge et de gain, désembrouillage, Reed-Solomon avec découpage en segments MTC, contrôle HCS, ordre des
+bits). Aucun échantillon montant sur le réseau : la MAC envoie une commande par intervalle de MAP (« EPHM », 96
+octets, port de contrôle) et reçoit pour chacune la trame, son instant, son niveau, son décalage, sa MER et les
+coefficients appris (« EPHB » / « USR1 », port montant), qu'elle rend au grant suivant de ce modem. Le module de la
+session (`cmts/edge_upstream.py`, `cmts/edgephy_usr.py`, même interface que `RemoteUpstream`) est repris ici et
+raccordé : `sdr_cmts.py` lit `/status` de la carte au démarrage, et `us.bursts.present` choisit ce récepteur au lieu de
+l'anneau d'échantillons ; le processus radio ne fait plus que le descendant et l'horloge (il donne `base` dans son
+message « started » et l'heure de la carte, recalée chaque seconde, dans son état).
+
+Sémantique gardée : un grant unicast sans rafale (statut 1) donne l'événement vide habituel (le modem n'a pas
+répondu) ; une fenêtre que la carte n'a pas pu chercher (statut 2, commande arrivée trop tard ; 3, moteur en retard)
+ne donne rien, comme une fenêtre que `UpstreamRx` n'a pas traitée. Le FPGA ne fait que 5,12 Msym/s et les préambules
+QPSK (ATDMA), ne réessaie pas l'autre profil de données (`alt_iuc`), et une seule rafale par fenêtre hors contention.
+
+Le CMTS entier contre une fausse carte UDP a montré deux défauts que le rejeu seul ne voyait pas. Une MAP calme est
+toute en contention : une commande par opportunité de requête (1 mini-slot à 5,12 Msym/s) faisait de l'ordre de
+80 000 commandes/s, au-delà de la file de la carte (4096), et leur codage en numpy (~110 µs chacune) se faisait dans
+le fil qui produit les blocs TS : 15 ms par bloc de 1,9 ms, le descendant s'arrêtait. Codage sans numpy (préambule
+et prises mis en mots une fois : 1,4 µs, identique à l'octet) et, côté FPGA, un mode « multi » ajouté par la session
+7020 dans la journée : une région de requêtes entière en une commande, chaque rafale trouvée rendue, puis un message
+de fin de fenêtre. Une MAP calme coûte maintenant 0,08 ms ; ~600 commandes/s ; fenêtres arrivées 26 à 35 ms avant
+leur heure sur l'horloge de la carte.
+
+Défaut trouvé chez nous par la session 7020 : `rs_find_last` (dernier mot raccourci d'un segment, de longueur
+inconnue) gardait la plus longue longueur décodable. Avec des erreurs dans ce mot, le vrai mot c(x) suivi de e
+octets de bruit est c(x)·x^e plus e erreurs, lui-même un mot du code : la longueur trop longue de e octets se
+décodait dès que e plus les vraies erreurs restaient sous t, le bruit gardé comme données (0 bonne longueur sur 1000
+tirages). C'est maintenant la longueur qui demande le moins de corrections, la plus longue à égalité, comme le FPGA
+(1000/1000, `tests/test_cdsp.py`), aussi dans le secours Python.
+
+Rejeu sans la carte (`tests/test_edge_upstream.py`, données de la simulation C des cœurs dans `tests/data/edgephy_us`) :
+commandes identiques à l'octet aux deux étapes (coefficients inconnus, puis appris), 12 trames du Sagem 3686 identiques
+à celles de `BurstDemod` (6 ATDMA 64-QAM, 6 ranging dont 3 à −30 dB), 3 requêtes d'une fenêtre multi ; le CMTS entier
+contre une fausse carte 7020 (`tests/test_edgephy.py`). Rien n'a encore tourné sur la carte (T91). Niveau des rafales :
+référencé au plein ADC, cible −20 dBFS comme le 7010 (`configs/edgephy-7020.toml`).
