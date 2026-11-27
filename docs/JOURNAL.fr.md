@@ -1214,6 +1214,7 @@ carte redémarré avec un nouveau T0, 10 s sans réponse de contrôle, DMA bloqu
 jusqu'au prochain démarrage du CMTS : la MAC la relance après 2 s, puis 5, 10, 20, 30 et toutes les 60 s, avec un
 nouvel anneau de blocs ; elle règle de nouveau la carte (même atténuation) et se recale sur la principale. La
 principale, elle, porte le temps DOCSIS : sa perte arrête toujours le CMTS (relancé par systemd). Correction signalée
-par les sessions des cartes : 10.5.1.96 est le 7010 ; le 7020, pas encore démarré sur l'image « cmts », a une
-adresse à remplir dans `configs/edgephy-7020.toml` et `configs/edgephy-multi.toml`. Rien encore sur les cartes
-réelles (T93, T94).
+par les sessions des cartes : 10.5.1.96 est le 7010 ; le 7020 est en 10.5.1.144 (`configs/edgephy-7020.toml`,
+`configs/edgephy-multi.toml`), démarré sur sa microSD d'essai mais son image « cmts » à reconstruire (la remise à
+zéro de la file de commandes montantes, reliée à rien, figeait le bus au démarrage de `cmts_tx`). Rien encore sur
+les cartes réelles (T93, T94).
