@@ -1258,3 +1258,8 @@ retard, 0 sous-débit, marge d'émission 13,0-14,5 ms, ~2,54 millions de groupes
 (7010). Vus par le modem en recherche (non enregistré, un canal à la fois) : 282 / 290 / 306 MHz du 7020 et
 314 / 330 / 338 MHz du 7010 entre −3,7 et −8,6 dBmV, SNR 33-39 dB, le même niveau sur les deux cartes à atténuation
 égale.
+
+Fin de nuit (T91e-g, image du 7020 avec une sonde de puissance de l'ADC) : pendant les rampes de ranging du modem
+(24 à 57 dBmV, 8 s toutes les 16 s, relevées à la seconde en SNMP), ni RX1 (−48 à −43 dBFS, crête ≤ 94 sur 2047)
+ni RX2 (AGC 51-54 dB, RSSI 79-81 dB) ne bougent : le montant du modem n'arrive à aucune entrée du 7020. Câblage du
+coax à vérifier sur place (répartiteur, diplexeur) avant de refaire le T91 (même commande, 30 dB).
