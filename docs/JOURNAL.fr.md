@@ -1244,3 +1244,17 @@ le tick de la carte, au plus 23 en attente si la carte les consomme à l'heure. 
 et la file assez grande ; il n'arrive aucun échantillon montant au FPGA (cause côté carte, image avec compteur
 d'échantillons en préparation). Un second essai s'est arrêté au bout de 11 s : le mode éco de la carte a endormi
 l'AD9363 au moment du `/set` (tick figé : 20 réponses de contrôle au même tick), son démon est sorti.
+
+Suite de la nuit. Deux blocages du montant du 7020 corrigés par la session de la carte (`us_ring` attendait une
+deuxième voie absente, puis `us_fetch` se figeait à la première rafale trouvée) : avec l'image c6c82835, la chaîne
+montante du FPGA tourne de bout en bout (35 258 commandes en 60 s, aucune rejetée, 44 705 messages rendus). Mais le
+signal du modem n'arrive pas au récepteur : le modem monte jusqu'à 58 dBmV sans réponse, le niveau reçu sur RX1 du
+7020 reste figé et les « trouvées » ne sont que du bruit (fenêtres de requête seulement, fréquence dispersée sur
+±160 kHz, Reed-Solomon toujours faux). RX1 sans doute pas relié au coax du modem : à vérifier sur place.
+
+T92 (7020 principal + 7010 suiveur, 8 DS 256-QAM 282-338 MHz, 30 dB chacun, 600 s) : sur chaque carte 0 groupe en
+retard, 0 sous-débit, marge d'émission 13,0-14,5 ms, ~2,54 millions de groupes, 206 Mbit/s par carte ; la suiveuse
+à −26 puis −85 µs de la principale (un groupe ajouté, un retiré au démarrage) ; Zynq 76,8 °C (7020) et 65,3 °C
+(7010). Vus par le modem en recherche (non enregistré, un canal à la fois) : 282 / 290 / 306 MHz du 7020 et
+314 / 330 / 338 MHz du 7010 entre −3,7 et −8,6 dBmV, SNR 33-39 dB, le même niveau sur les deux cartes à atténuation
+égale.
