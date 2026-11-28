@@ -1218,3 +1218,29 @@ par les sessions des cartes : 10.5.1.96 est le 7010 ; le 7020 est en 10.5.1.144 
 `configs/edgephy-multi.toml`), démarré sur sa microSD d'essai mais son image « cmts » à reconstruire (la remise à
 zéro de la file de commandes montantes, reliée à rien, figeait le bus au démarrage de `cmts_tx`). Rien encore sur
 les cartes réelles (T93, T94).
+
+### 28/11 nuit : premier essai du 7020 sur coax avec un vrai modem (T91, en cours)
+
+À la cave, coax fermé : TX1/RX1 du 7020 (10.5.1.144) et du 7010, le Sagem F@st 3686 et un tuner DVB-C ; les essais
+sont conduits par la session des cartes, le CMTS tourne sur le 9500 (`/root/edge_run.sh`, qui force l'atténuation et
+arrête le CMTS à 79 °C, sous l'atténuation demandée ou cœur arrêté). État du modem lu en SNMP (`docsIfCmStatusValue`,
+puissance et SNR du descendant) depuis l'espace réseau « modem » du mini PC 10.5.1.23.
+
+Descendant (7020 seul, 4 DS 256-QAM 298-322 MHz, image au cœur DS corrigé) : aucun groupe en retard ni
+sous-alimentation, marge d'émission 14,5 ms, Zynq 70-72 °C. Atténuation descendue de 50 à 30 dB par pas de 5 :
+
+| Atténuation | Modem | Niveau | SNR |
+|---|---|---|---|
+| 50 dB | non synchronisé | bruit | — |
+| 45 dB | une tentative | −7 à −20 dBmV | 27,8 dB |
+| 40 dB | couche physique sur 314 / 322 MHz (secondaires), perdue | −16,5 dBmV | 29-33 dB |
+| 35 dB | UCD reçu sur le primaire 306 MHz | −12,3 dBmV | 31,5 dB |
+| 30 dB (retenu) | UCD reçu, stable sur 306 MHz | −7,3 dBmV | 35,0 dB |
+
+Montant : rien. Le modem ne dépasse pas « UCD reçu » : son ranging n'a pas de réponse. La carte acceptait les
+commandes EPHM puis sa file se remplissait (8188 mots = 341 commandes de 24 mots) sans qu'aucune ne soit traitée :
+0 message, aucun bloc d'échantillons reçu. Capture des commandes (tcpdump) : 601 commandes/s, chacune 33-36 ms avant
+le tick de la carte, au plus 23 en attente si la carte les consomme à l'heure. Le tick des commandes est donc bon
+et la file assez grande ; il n'arrive aucun échantillon montant au FPGA (cause côté carte, image avec compteur
+d'échantillons en préparation). Un second essai s'est arrêté au bout de 11 s : le mode éco de la carte a endormi
+l'AD9363 au moment du `/set` (tick figé : 20 réponses de contrôle au même tick), son démon est sorti.
