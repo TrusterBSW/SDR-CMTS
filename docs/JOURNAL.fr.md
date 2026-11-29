@@ -1303,3 +1303,10 @@ initiale (`SDR_CMTS_IM_LEN=240 SDR_CMTS_IM_EVERY=1` : 240 mini-slots d'IM par MA
 par seconde) ne trouvent rien (806 « none » sur 806 toutes les 5 s) : ce n'est pas le temps, c'est la détection du
 FPGA (us_front) qui rate une vraie rafale du Sagem. Les deux rafales (int16, 30,72 Méch/s) sont dans
 `captures/sagem-init-rng-req-2026-11-29/` pour la simulation des cœurs, côté carte.
+
+La session du 7020 a rejoué dans sa csim une commande IM réelle (capturée par tcpdump, T91p), à l'octet, avec une de
+ces rafales dans sa fenêtre : trouvée et décodée (rs_ok 1, MER 13 dB). La commande est donc bonne. Sur la carte, avec
+le préambule IM cherché sur ses 32 premiers symboles (`SDR_CMTS_EDGE_IM_PRE=32`, diagnostic), 95 % des fenêtres IM
+deviennent « found », mais toutes au niveau du bruit (P médiane 2685, max 3835, contre 6723 pour la vraie rafale en
+csim ; niveau médian 10 dB) : us_front ne voit jamais les rafales du modem, alors que la sortie d'us_ddc voit le coax.
+Le défaut est sur la carte, entre la sortie du DDC (RX1) et l'entrée d'us_front (voie du tap ?).
