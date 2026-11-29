@@ -1567,8 +1567,9 @@ def run_split(a, mux, core, rx, tb, mcr, decim, pcap, wall0, args, fs_tx, chans,
                 rc = RESTART
                 break
             if not radio.alive():
-                log("!! processus radio arrêté (radio débranchée ou en panne) : arrêt du CMTS, code "
-                    f"{RADIO_LOST} (le service systemd le relance)")
+                time.sleep(0.6)                # its last events (the reason it stopped) read first
+                log(f"!! processus radio arrêté ({radio.failed or 'radio débranchée ou en panne'}) : arrêt du "
+                    f"CMTS, code {RADIO_LOST} (le service systemd le relance)")
                 rc = RADIO_LOST
                 break
             if gc_stats.pop("refreeze", False):

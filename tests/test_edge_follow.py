@@ -364,7 +364,7 @@ def main():
     gap = (t_set2 - t_reboot) if t_set2 and t_reboot else 1e9
     check("relance de la suiveuse : ~1 s pour voir le nouveau T0 + 2 s d'attente (< 8 s)", 2 < gap < 8, f"{gap:.1f} s")
     check("CMTS : resté en marche, ni trace, arrêt propre", "Traceback" not in out and pr.returncode == 0
-          and "processus radio arrêté (radio débranchée" not in out, out[-1500:] if pr.returncode else "")
+          and "!! processus radio arrêté" not in out, out[-1500:] if pr.returncode else "")
     board.close()
     srv.shutdown()
     print("PASS" if ok_all else "FAIL")
