@@ -1263,3 +1263,33 @@ Fin de nuit (T91e-g, image du 7020 avec une sonde de puissance de l'ADC) : penda
 (24 à 57 dBmV, 8 s toutes les 16 s, relevées à la seconde en SNMP), ni RX1 (−48 à −43 dBFS, crête ≤ 94 sur 2047)
 ni RX2 (AGC 51-54 dB, RSSI 79-81 dB) ne bougent : le montant du modem n'arrive à aucune entrée du 7020. Câblage du
 coax à vérifier sur place (répartiteur, diplexeur) avant de refaire le T91 (même commande, 30 dB).
+
+### 29/11 soir : le câblage du montant est bon, le défaut est dans le temps ou la détection (T91, en cours)
+
+Le 7020 est maintenant en 10.5.1.145 (DHCP : .144 est allé à un téléphone ; `--edgephy-host 10.5.1.145` en ligne de
+commande pour ces essais, les fichiers de banc gardent .144). Le Sagem, redémarré à 20:46, verrouille le descendant
+du 7020 à 30 dB (306 MHz, −7 dBmV, SNR 36 dB), reçoit l'UCD (montant à 60 MHz, lu dans sa table) et fait son ranging en
+boucle de 24 à 58 dBmV : son journal SNMP montre des cycles « No Ranging Response received - T3 time-out » avec le MAC
+de notre CMTS. Ses RNG-REQ partent donc, mais le FPGA ne trouve aucune rafale valide dans les fenêtres IM ; ses
+« trouvées » sont toutes au niveau du bruit (−65 à −81 dBFS, MER 2-3 dB).
+
+La conclusion de la nuit (« le montant n'arrive à aucune entrée ») ne tenait pas : la sonde de l'ADC est un instantané
+par seconde et peut rater des RNG-REQ courts. Mesures du chemin, au RSSI de l'AD9363 lu par iio (cmts_tx remet
+l'oscillateur RX et le gain en moins d'une seconde : lecture dans les 0,3 s), gain 40 dB, bruit 95,0 dB :
+
+| Mesure | RSSI de RX1 |
+|---|---|
+| RX à 310 MHz, descendant normal (298-322 MHz) | 79,25 dB |
+| idem, câble de RX1 débranché | 95,0-95,75 dB (bruit) |
+| RX à 72 MHz, descendant décalé sur 60-84 MHz (TX à 72 MHz, < 1 s) | 84,75-86,75 dB |
+| RX à 72 MHz, TX à 400 MHz | 95,0 dB |
+
+Le descendant arrive à RX1 par le coax (il disparaît câble débranché), à 60 MHz comme à 300 MHz (6 dB de moins) :
+coupleurs (« 5-100 » et « 5-2400 », ceux des bancs B210), atténuateur de 8 dB et entrée du Pluto passent. Le DDC
+écoute le bon côté : canal à 60 MHz −43 dBFS avec le TX à 64 MHz (un canal QAM sur 60 MHz), −56,6 avec le TX à 80 MHz
+(un canal sur 84 MHz, le miroir), bruit −62. Il reste le temps (les RNG-REQ hors des fenêtres IM commandées) ou la
+détection du FPGA ; des fenêtres IM ouvertes 10 ms plus tôt (`--im-slack-us 10000`, 120 s) n'ont rien trouvé.
+
+Premier essai arrêté au bout de 6 s : le DMA d'émission de la carte s'est bloqué 4 s après le `/set` (« feed
+stalled », puis « TX DMA: no block back for 3 s: recreating the TX buffer ») ; le CMTS l'a pris pour une radio
+débranchée. Le message d'arrêt donne maintenant la cause que le processus radio a remontée.
