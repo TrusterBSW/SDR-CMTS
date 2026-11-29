@@ -411,6 +411,10 @@ def build(a, log=print):
         a.mcr_mult = 2 if abs(rx_lo_offset(a)) <= 8e6 else 4
     mux = DownstreamMux(qam=a.qam, sps=a.sps, us_freq=a.us_freq, us_symrate_mult=a.us_rate,
                         map_lead_ms=float(os.environ.get("SDR_CMTS_MAP_LEAD_MS", 4)),   # (diagnostic override)
+                        # (diagnostic: long IM regions in every MAP, to find an unranged modem's bursts
+                        # wherever they land, e.g. SDR_CMTS_IM_LEN=240 SDR_CMTS_IM_EVERY=1)
+                        im_len=int(os.environ.get("SDR_CMTS_IM_LEN", 48)),
+                        im_every=int(os.environ.get("SDR_CMTS_IM_EVERY", 5)),
                         minislot_ticks=a.minislot, cmts_mac=a.mac, invert=not a.no_invert)
     core = CmtsCore(mux, target_db=a.us_target, sm_period=a.sm_period, respond=not a.no_rsp, log=log,
                     secret=a.shared_secret, strict_mic=a.strict_mic, grant_ahead_s=a.grant_ahead_ms / 1e3,

@@ -1293,3 +1293,13 @@ détection du FPGA ; des fenêtres IM ouvertes 10 ms plus tôt (`--im-slack-us 1
 Premier essai arrêté au bout de 6 s : le DMA d'émission de la carte s'est bloqué 4 s après le `/set` (« feed
 stalled », puis « TX DMA: no block back for 3 s: recreating the TX buffer ») ; le CMTS l'a pris pour une radio
 débranchée. Le message d'arrêt donne maintenant la cause que le processus radio a remontée.
+
+Capture brute sur le 7010 (même coax, RX1 à 72 MHz, 30,72 Méch/s, gain 20 dB, 1 s pendant le ranging ; son image v6
+« timestamps » insère 2 mots de compteur 64 bits toutes les 2882 échantillons, à retirer) : les rafales du Sagem sont
+là, 45-50 µs, −27 à −33 dBFS (−1 dBFS en haut de rampe), 57,6-62,7 MHz, une toutes les 200 à 600 ms. Le
+démodulateur du PC (`BurstDemod`, profil IUC 3) les décode : rho 0,97, MER 14 dB, porteuse +320 Hz, INIT-RNG-REQ
+(type 30) du 24:7f:20:9e:3a:10 vers notre CMTS. Sur le 7020, des MAP de diagnostic presque entièrement en maintenance
+initiale (`SDR_CMTS_IM_LEN=240 SDR_CMTS_IM_EVERY=1` : 240 mini-slots d'IM par MAP, 97 % du temps cherché, 161 fenêtres
+par seconde) ne trouvent rien (806 « none » sur 806 toutes les 5 s) : ce n'est pas le temps, c'est la détection du
+FPGA (us_front) qui rate une vraie rafale du Sagem. Les deux rafales (int16, 30,72 Méch/s) sont dans
+`captures/sagem-init-rng-req-2026-11-29/` pour la simulation des cœurs, côté carte.
