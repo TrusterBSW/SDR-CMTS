@@ -22,6 +22,7 @@ the FPGA labels its matched filter's output MF_TICKS ticks after the symbol's ce
 lateness (lag_now_ms, for CmtsCore's back-pressure) is measured against the radio process's live
 clock of the board (wall time of DOCSIS time 0, refitted every second)."""
 import collections
+import os
 import socket
 import struct
 import threading
@@ -197,6 +198,12 @@ class EdgeUpstream:
         self.running = False
         # per profile, once: whether the FPGA takes its preamble, its words in a command
         self._prew = {i: usr.preamble_words(p.preamble) for i, p in self.prof.items() if self._fpga_preamble(p)}
+        # (diagnostic: the Initial Maintenance preamble searched on its first N symbols only, e.g.
+        # SDR_CMTS_EDGE_IM_PRE=32: L = 32 like the request slots; the burst is found, not decoded)
+        n_im = int(os.environ.get("SDR_CMTS_EDGE_IM_PRE", 0))
+        if n_im and mac.IUC_INIT_MAINT in self._prew:
+            self._prew[mac.IUC_INIT_MAINT] = usr.preamble_words(self.prof[mac.IUC_INIT_MAINT].preamble[:n_im])
+            log(f"[US-FPGA] (diagnostic) préambule IM cherché sur ses {n_im} premiers symboles")
         self._rho_w = int(round(rho * 5 * 256))
         bad = sorted(i for i in self.prof if i not in self._prew)
         if bad:
