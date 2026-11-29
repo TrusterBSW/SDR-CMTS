@@ -1308,5 +1308,8 @@ La session du 7020 a rejoué dans sa csim une commande IM réelle (capturée par
 ces rafales dans sa fenêtre : trouvée et décodée (rs_ok 1, MER 13 dB). La commande est donc bonne. Sur la carte, avec
 le préambule IM cherché sur ses 32 premiers symboles (`SDR_CMTS_EDGE_IM_PRE=32`, diagnostic), 95 % des fenêtres IM
 deviennent « found », mais toutes au niveau du bruit (P médiane 2685, max 3835, contre 6723 pour la vraie rafale en
-csim ; niveau médian 10 dB) : us_front ne voit jamais les rafales du modem, alors que la sortie d'us_ddc voit le coax.
-Le défaut est sur la carte, entre la sortie du DDC (RX1) et l'entrée d'us_front (voie du tap ?).
+csim ; niveau médian 10 dB) : us_front ne voit jamais les rafales du modem. La sonde `chan_dbfs` mesure le flux même
+qui entre dans us_front (une seule voie dans cmts1) : le canal QAM vu à −43 dBFS venait du TX du 7020 lui-même, par le
+coax ; le niveau des rafales du modem sur le RX1 du 7020 n'a jamais été mesuré (sonde instantanée de 6 µs). Le 7010
+les reçoit, le 7020 non : à vérifier, le port du coupleur où arrive le montant du modem et ceux qui vont aux deux
+cartes (une prise directionnelle ne renvoie le montant que d'un côté) ; sonde à maximum tenu en préparation.
