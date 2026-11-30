@@ -189,6 +189,7 @@ class EdgeUpstream:
         self.pend = collections.OrderedDict()          # cookie -> Pending, in time order
         self.lock = threading.Lock()
         self.prev_end = 0                              # end of the last search window (command ticks)
+        self._held = None                              # a MAP's last contention region, sent with the next MAP
         self.eq = {}                                   # SID -> dict(w=taps learnt, n=updates)
         self.stats = collections.Counter()
         self.processed_ts = 0
@@ -245,6 +246,15 @@ class EdgeUpstream:
         if self.sweep_ts:
             self._sweep(g)
             return
+        # The contention region that ends a MAP is commanded with the next MAP: when that one starts
+        # with an IM, the region is cut short like within a MAP, else its search window would
+        # reach the IM and leave nothing of the IM's early slack (the FPGA's windows never overlap,
+        # prev_end). A Sagem not yet ranged arrives 135 us before the IM on the 7020 (2026-11-30):
+        # every one of its INIT-RNG-REQs fell into the previous request region's search.
+        held = g.pop() if g and g[-1][2] == mac.IUC_REQUEST and g[-1][3] == mac.SID_BROADCAST else None
+        if self._held is not None:
+            g.insert(0, self._held)
+        self._held = held
         cmds, out = [], []
         for k, (s, e, iuc, sid, seg) in enumerate(g):
             p = self.prof.get(iuc)

@@ -178,6 +178,8 @@ sock.out.clear()
 t = steps[1][-1][1] + 40000
 n_cmd = up.stats["commands"]
 up.add_grants([(t, t + 100 * meta["ms_counts"], mac.IUC_REQUEST, mac.SID_BROADCAST)])
+check("contention en fin de MAP : gardée pour la MAP suivante", not sock.out and up._held is not None)
+up.add_grants([])                                     # (the next MAP)
 ws = np.frombuffer(b"".join(c[8:] for c in sock.out), np.uint32).reshape(-1, usr.CMD)
 starts = ws[:, 1].astype(np.int64) + (ws[:, 2].astype(np.int64) << 32)
 ends = starts + 4 * ws[:, 3].astype(np.int64)
@@ -194,6 +196,7 @@ up.cookie = mm["cookie"] - 1
 ack0 = up.processed_ts
 t = steps[1][-1][1] + 60000
 up.add_grants([(t, t + 100 * meta["ms_counts"], mac.IUC_REQUEST, mac.SID_BROADCAST)])
+up.add_grants([])
 rs_ = [r for r in usr.results(open(os.path.join(D, "multi", "usr1.u64"), "rb").read())]
 for r in rs_[:-1]:
     up.result(r)
@@ -207,6 +210,23 @@ check("multi : 3 requêtes (SID 11, 12, 13), trames identiques ; commande gardé
       f"{[e.burst.frame.hex() for e in ev]}, en attente avant la fin {mid[1]}")
 check("multi : sujets des requêtes lus par la MAC", [e.burst.info.get("sid") for e in ev] == [11, 12, 13],
       str([e.burst.info for e in ev][:1]))
+# a MAP ending in contention, the next one starting with an IM: the region is cut short and the IM's
+# window starts im_slack before it (a modem not yet ranged early: 135 us on the 7020, 2026-11-30)
+sock.out.clear()
+t = steps[1][-1][1] + 90000
+ms = meta["ms_counts"]
+up.add_grants([(t, t + 80 * ms, mac.IUC_REQUEST, mac.SID_BROADCAST)])
+up.add_grants([(t + 80 * ms, t + 128 * ms, mac.IUC_INIT_MAINT, mac.SID_BROADCAST),
+               (t + 128 * ms, t + 160 * ms, mac.IUC_REQUEST, mac.SID_BROADCAST)])
+ws = np.frombuffer(b"".join(c[8:] for c in sock.out), np.uint32).reshape(-1, usr.CMD)
+starts = ws[:, 1].astype(np.int64) + (ws[:, 2].astype(np.int64) << 32)
+ends = starts + 4 * ws[:, 3].astype(np.int64)
+im0 = Tb().tick(t + 80 * ms) + meta["base"] + eu.MF_TICKS
+slack = meta["im_slack_us"] * 1e-6 * 41.712e6
+check("IM en tête de MAP après une contention : la contention s'arrête avant, l'IM cherchée dès im_slack plus tôt",
+      ws.shape[0] == 2 and ends[0] <= starts[1] and starts[1] <= im0 - 0.9 * slack,
+      f"{ws.shape[0]} commandes, IM à {(starts[1] - im0) / 41.712:+.0f} µs de son début" if ws.shape[0] == 2 else "")
+up.add_grants([])
 rng = np.random.default_rng(1)
 diff = 0
 for i in range(500):
