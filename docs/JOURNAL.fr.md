@@ -1366,7 +1366,9 @@ décodées, 28 requêtes piggyback sur 312 trames). `--grant-ahead-scale 1-2 --g
 reçus sur 5, TCP 0,5 Mbit/s. À creuser : la boucle requête → grant avec les 15 ms d'avance du descendant de l'edge PHY
 (et l'Ack Time des MAP qui suit les résultats de la carte).
 
-Descendants non acquis (demande de l'utilisateur) : sur 7 enregistrements, le canal 3 (314 MHz) manque 2 fois, le
-canal 4 (322 MHz) 2 fois, les 4 sont acquis 3 fois ; à 25 dB au lieu de 30 dB, encore 1 fois sur 3 (canal 4) : ce n'est
-pas une question de niveau seul. Une fois en ligne, le Sagem ne répond plus en SNMP (192.168.100.1, ni par 10.10.0.10)
+Descendants non acquis (demande de l'utilisateur) : le REG-ACK annonce souvent un service partiel (code 30), un canal
+non encore acquis (le 2, le 3 ou le 4 selon les fois, même à 25 dB, même après une recalibration de quadrature TX),
+mais le modem le récupère quelques secondes plus tard et le signale par CM-STATUS (« verrouillage QAM/FEC retrouvé »,
+« MDD retrouvé ») : sdr-cmts le remet dans l'agrégation, les 4 canaux servent à chaque fois (9 cas sur 9 dans les
+journaux du 30/11). Le modem conclut simplement son enregistrement avant d'avoir accroché le dernier canal (MULPI 8.4). Une fois en ligne, le Sagem ne répond plus en SNMP (192.168.100.1, ni par 10.10.0.10)
 et sa page web demande un mot de passe : sa table des descendants n'est lisible qu'avant l'enregistrement.
