@@ -65,5 +65,22 @@ report(2, 2, [3])
 check("canal 3 perdu : retiré", core.bonded_channels[CM] == [1, 2], str(core.bonded_channels))
 report(3, 2, [1])
 check("le primaire n'est jamais retiré", core.bonded_channels[CM] == [1, 2], str(core.bonded_channels))
+# a channel lost again and again is held out for a while before its next comeback
+# (8 DS on two edge PHY boards, 2026-11-30: 298 MHz lost every 10-20 s, the bonded TCP stalled each time)
+report(4, 5, [3])
+check("canal 3 retrouvé une première fois : repris", core.bonded_channels[CM] == [1, 2, 3], str(core.bonded_channels))
+report(5, 2, [3])
+report(6, 5, [3])
+check("perdu une 2e fois en 2 min : tenu à l'écart à son retour", core.bonded_channels[CM] == [1, 2]
+      and (CM, 3) in core.ch_back and any("tenu à l'écart" in s_ for s_ in logs), str(core.bonded_channels))
+core.schedule(0, 80)
+check("pendant la mise à l'écart : toujours hors de l'agrégation", core.bonded_channels[CM] == [1, 2])
+core.ch_back[(CM, 3)] = 0.0                           # (the hold is over)
+core.schedule(0, 80)
+check("à la fin de la mise à l'écart : repris", core.bonded_channels[CM] == [1, 2, 3] and not core.ch_back,
+      str(core.bonded_channels))
+report(7, 2, [3])
+check("nouvelle perte : la mise à l'écart suivante double (60 s)",
+      core.ch_hold[(CM, 3)]["k"] == 2, str(core.ch_hold[(CM, 3)]))
 print("PASS" if ok_all else "FAIL")
 sys.exit(0 if ok_all else 1)

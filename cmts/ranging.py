@@ -21,6 +21,7 @@ from . import docsis_mac as mac
 from .upstream import TS_RATE
 
 REQ_ADD = os.environ.get("SDR_CMTS_REQ_ADD") == "1"   # (diagnostic, see _request)
+CH_FLAP_WINDOW, CH_HOLD_FIRST, CH_HOLD_MAX = 120.0, 30.0, 600.0   # s: a bonded channel lost twice in 2 min
 SM_MINISLOTS = 12          # Station Maintenance grant (RNG-REQ burst = 9 mini-slots at 1.28 Msym/s)
 SPLIT_MIN_BYTES = 4000     # MTC: a request up to this size is granted on one channel only
 REQ_MULT = 4               # bytes per request unit of a flow without TLV 24.26 (MULPIv3.0 C.2.2.8.12)
@@ -133,6 +134,8 @@ class CmtsCore:
         self.next_dsid = 0x1001
         self.bonded = {}      # modem MAC -> DSID of its bonded unicast traffic, once online
         self.bonded_channels = {}   # modem MAC -> DCIDs it acquired (REG-ACK partial service)
+        self.ch_hold = {}           # (modem MAC, DCID) -> recent losses, held out until (CM-STATUS flapping)
+        self.ch_back = {}           # (modem MAC, DCID) -> when a held-out channel goes back into the bonding
         # several upstream channels (set by sdr_cmts.py): [(UCID, frequency)], the first one is
         # where modems range; a DOCSIS 3.0 modem is then put in Multiple Transmit Channel mode
         self.us_chans = None
@@ -185,6 +188,8 @@ class CmtsCore:
         return [m.links[ch] for m in self.modems.values() if ch in m.links and m.links[ch].state != "off"]
 
     def schedule(self, start_ms, free_ms, ch=1):
+        if self.ch_back:
+            self._ch_comeback()
         start_ts = start_ms * self.mux.ms_counts
         out = []
         with self.lock:
@@ -833,17 +838,54 @@ class CmtsCore:
         if not ds or not self.bonding or m.mac not in self.bonded:
             return
         all_ds = [c for c, _ in self.bonding]
+        now = time.monotonic()
+        held = []
         with self.lock:
             cur = list(self.bonded_channels.get(m.mac, all_ds))
             if event in (2, 1):                   # lost: no more bonded traffic there
                 cur = [c for c in cur if c not in ds or c == all_ds[0]]
+                for c in ds:
+                    # a channel lost again and again (at the edge of the modem's reception: every
+                    # bonded flow stalls each time it goes back to it) is held out for a while
+                    # before its next comeback: 30 s, doubling up to 10 min (2026-11-30, 8 DS on
+                    # two edge PHY boards: 298 MHz lost every 10-20 s, TCP down from 320 to 2 Mbit/s)
+                    h = self.ch_hold.setdefault((m.mac, c), dict(losses=[], until=0.0, k=0))
+                    h["losses"] = [t for t in h["losses"] if now - t < CH_FLAP_WINDOW] + [now]
+                    if len(h["losses"]) >= 2:
+                        h["until"] = now + min(CH_HOLD_MAX, CH_HOLD_FIRST * 2 ** h["k"])
+                        h["k"] += 1
             elif event in (5, 4):                 # (re)acquired: used again
-                cur = sorted(set(cur) | {c for c in ds if c in all_ds})
+                for c in ds:
+                    h = self.ch_hold.get((m.mac, c))
+                    if c in all_ds and h and h["until"] > now:
+                        held.append(c)
+                        self.ch_back[(m.mac, c)] = h["until"]
+                cur = sorted(set(cur) | {c for c in ds if c in all_ds and c not in held})
             else:
                 return
             self.bonded_channels[m.mac] = cur
         self.log(f"[CM-STATUS] {fmt_mac(m.mac)} : trafic agrégé maintenant sur {len(cur)} canaux "
-                 f"({', '.join(map(str, cur))})")
+                 f"({', '.join(map(str, cur))})"
+                 + (f" ; canal {', '.join(map(str, held))} tenu à l'écart (décroche sans cesse), repris dans "
+                    f"{max(self.ch_hold[(m.mac, c)]['until'] for c in held) - now:.0f} s" if held else ""))
+
+    def _ch_comeback(self):
+        """Channels held out after repeated losses, back in their modem's bonding once the hold is over
+        (called with each MAP)."""
+        now = time.monotonic()
+        if not self.ch_back or min(self.ch_back.values()) > now:
+            return
+        done = []
+        with self.lock:
+            for (mac_, c), until in list(self.ch_back.items()):
+                if until <= now:
+                    del self.ch_back[(mac_, c)]
+                    if mac_ in self.bonded_channels:
+                        self.bonded_channels[mac_] = sorted(set(self.bonded_channels[mac_]) | {c})
+                        done.append((mac_, c))
+        for mac_, c in done:
+            self.log(f"[CM-STATUS] {fmt_mac(mac_)} : canal {c} repris après sa mise à l'écart "
+                     f"(trafic agrégé sur {len(self.bonded_channels[mac_])} canaux)")
 
     def _miss(self, sid):
         with self.lock:
