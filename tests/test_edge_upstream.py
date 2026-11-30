@@ -322,5 +322,42 @@ check("UDP : retard des résultats mesuré sur l'horloge de la carte", 0 < up2.l
 up2.stop()
 fb.stop.set()
 check("arrêt du fil de réception", not up2.alive())
+# ---------------------------------------------------------------- the taps kept for a modem's next grant
+# (7020, 2026-11-30: taps learnt by a burst that started badly, or drifted over a long one, spoiled
+# the next burst; only those of a burst decoded whole and still clean are kept, unit after a failure)
+ev_t = []
+up3 = eu.EdgeUpstream(eu.EdgeBoard("x", sock=Sock()), Tb(), meta["ms_counts"], ev_t.append, chan=1)
+up3.set_clock(meta["base"]); up3.running = True
+prof = up3.prof[mac.IUC_ADV_LONG]
+up3.eq[5] = dict(w=None, words=usr.UNIT_WORDS, n=0)
+pend = eu.Pending(start_ts=0, end_ts=1000, iuc=mac.IUC_ADV_LONG, sid=5, seg=False, gsym=2000.0, prof=prof,
+                  tick0=0, nsym=1900, multi=False)
+
+
+def res_t(taps, frame):
+    r = dict(status=0, cookie=1, pos=1000.0, P=20000, level=1 << 20, freq=0.0, mer=30.0, mer128=28.0,
+             taps=np.asarray(taps, complex), kind=2, frame=frame)
+    if frame is None:
+        r.update(fail=5, badcw=0)
+    return r
+
+
+clean = np.zeros(11, complex); clean[5] = 0.9 * np.exp(0.7j); clean[4] = 0.03; clean[6] = -0.02j
+noisy = clean.copy(); noisy[3] = 0.25; noisy[7] = 0.2j                     # side taps at about -10 dB
+off = clean.copy(); off[3] = 1.2                                          # the strongest tap not the middle one
+up3._result(res_t(clean, b"\x00" * 64), pend)
+w1 = up3.eq[5]["w"]
+check("taps d'une rafale décodée, propres : gardées, tap centrale ramenée au réel",
+      w1 is not None and abs(np.angle(w1[5])) < 1e-6 and up3.eq[5]["words"] != usr.UNIT_WORDS)
+up3._result(res_t(noisy, b"\x00" * 64), pend)
+up3._result(res_t(off, b"\x00" * 64), pend)
+check("taps décodées mais trop chargées (−10 dB) ou décentrées : pas gardées, les précédentes restent",
+      up3.eq[5]["w"] is w1 and up3.stats["eq_not_kept"] == 2)
+up3._result(res_t(clean, None), pend)
+check("rafale ratée : retour à l'égaliseur unité", up3.eq[5]["w"] is None and up3.eq[5]["words"] == usr.UNIT_WORDS
+      and up3.stats["eq_reset"] == 1)
+up3._result(res_t(clean, None), pend)
+check("rafale ratée depuis l'unité : rien gardé", up3.eq[5]["w"] is None and up3.stats["eq_not_kept"] == 3)
+
 print("PASS" if ok_all else "FAIL")
 sys.exit(0 if ok_all else 1)

@@ -480,29 +480,29 @@ class EdgeUpstream:
                 b.info = dict(kind="SEG", total=len(frame), **b.info)
         else:
             b.error = f"FPGA : échec {r.get('fail')} au mot {r.get('badcw')}"
-        # the taps the board learnt over the burst, for this modem's next grant: also from a burst whose
-        # first codeword failed, when the equalized data came out clean (MER over the whole burst): the
-        # FPGA starts from these taps, and from the unit equalizer its first data symbols are decided
-        # before it converges (7020, 2026-11-30: codeword 0 of every 16/64-QAM burst lost, the others
-        # good, so no burst ever decoded and the taps were never kept)
-        good = frame is not None or r.get("mer", 0.0) >= {4: 16.0, 6: 21.0}.get(prof.bps, 99.0)
-        if p.gsym and prof.bps > 2 and p.sid in self.eq and good and "taps" in r:
+        # The taps the board learnt over the burst, for this modem's next grant, kept only from a burst
+        # decoded whole whose taps stay clean: the main tap the strongest and in the middle, the
+        # others together at most -20 dB, and without the burst's own carrier phase (the main tap
+        # made real: each burst starts at another phase, which the board takes from its preamble).
+        # Its LMS has a fixed sign step: over 9000-32000 symbols the side taps drift and gather
+        # noise, and taps learnt by a burst that started badly spoil the next one, which learns
+        # worse ones (7020, 2026-11-30: failures 1 % from side taps under -18 dB, 38 % at -18..-16,
+        # 99-100 % above; taps kept from undecoded "clean" bursts made 20 % of the bursts fail).
+        # After a failure, back to the unit equalizer (~1 % of failures from it).
+        if p.gsym and prof.bps > 2 and p.sid in self.eq and "taps" in r:
             q = self.eq[p.sid]
             w = np.asarray(r["taps"])
-            # without the burst's own carrier phase (the main tap made real): each burst of a modem
-            # starts at another phase, which the board takes from its preamble
-            m = w[np.argmax(np.abs(w))]
-            if abs(m) > 0:
-                w = w * (np.conj(m) / abs(m))
-            q["w"], q["n"] = w, q["n"] + 1                  # learnt by the FPGA, for this modem's next grant
-            q["words"] = usr.taps_words(q["w"])
-        elif p.gsym and prof.bps > 2 and p.sid in self.eq and frame is None and self.eq[p.sid]["w"] is not None:
-            # a data burst lost with poor MER from the kept taps: back to the unit equalizer, as the
-            # host receiver refits after a failure (taps kept from a long burst stayed wrong: every
-            # later burst at 15-17 dB, the upload stopped, 2026-11-30)
-            q = self.eq[p.sid]
-            q["w"], q["words"] = None, usr.UNIT_WORDS
-            self.stats["eq_reset"] += 1
+            k = int(np.argmax(np.abs(w)))
+            m = w[k]
+            side = float(np.sum(np.abs(w) ** 2) - abs(m) ** 2) / max(abs(m) ** 2, 1e-12)
+            if frame is not None and k == w.size // 2 and side <= 10 ** (-20 / 10):
+                q["w"], q["n"] = w * (np.conj(m) / abs(m)), q["n"] + 1
+                q["words"] = usr.taps_words(q["w"])
+            elif frame is None and q["w"] is not None:
+                q["w"], q["words"] = None, usr.UNIT_WORDS
+                self.stats["eq_reset"] += 1
+            else:
+                self.stats["eq_not_kept"] += 1
         if p.iuc == mac.IUC_REQUEST and b.frame is None and b.rho < 0.6:
             self.stats["false_pre"] += 1                   # the tail of a data burst just before the request slots
             return
