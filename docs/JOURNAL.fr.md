@@ -1423,3 +1423,8 @@ sur 282-306 MHz et le 7010 sur 362-386 MHz, les replis de chacun tombent hors de
 T92 à 8 canaux, 30/30 dB, 10 min de TCP descendant en 4 flux (21:27-21:37) : 343-364 Mbit/s chaque minute,
 aucune MDD perdue, 8 canaux agrégés de bout en bout, ping de 1000 octets 0,05 % de pertes (1 sur 2000), cartes à 39 et
 34 °C (ventilateur), aucun retard.
+
+Mesure des débits (question de l'utilisateur) : iperf3 de bout en bout, client dans l'espace réseau « modem » du mini PC
+10.5.1.23 (192.168.0.19, derrière le routeur NAT du Sagem, dont l'adresse WAN est 10.10.0.11), serveur `iperf3 -s -B
+10.10.0.1` sur cmts0 du 9500 ; descendant en `-R`, 4 flux TCP : tout passe par le coax et le modem (record précédent :
+279 Mbit/s le 12/10, B210, 6 canaux).
