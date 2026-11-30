@@ -1316,3 +1316,11 @@ du 7010 et RX1 du 7020 ; les deux TX1 par S_TX (1/2) sur l'autre sortie de S3. L
 le RX1 du 7020 reçoit le modem au niveau du 7010 (−30 dBFS au gain 20). Le défaut est donc dans le 7020, entre l'ADC
 et us_front (réglages RF relus identiques : port A, gain manuel 20 dB, oscillateur 72 MHz, bande 36 MHz) ; une sonde
 à maximum tenu à l'entrée d'us_front est en préparation pour le dire.
+
+30/11 après-midi, essai brut (T91t) : l'ancienne image cmts du 7020 (afe71d7a, montant en échantillons bruts, avec un
+cmts_tx qui ne touche pas à us_cmd, `EDGEPHY_NO_USCMD=1`, son reset y étant resté ouvert), `US_GATE=0`, `US_LEVEL=+20`,
+sdr-cmts en descendant seul (1 canal) pour que le modem fasse son ranging, flux brut activé par `/set` et enregistré
+par tcpdump (15 s, 52 139 blocs EUS1, 60 % des échantillons, la carte en perdant). Le PC y décode 5 INIT-RNG-REQ du
+Sagem (rho 0,96-0,99, MER 13-23 dB, −9 à +1 dBFS en 8 bits) : le RX1, l'ADC et le DDC du 7020 reçoivent bien le modem.
+Le défaut est dans la chaîne de détection de l'image cmts1 sur la carte (entre le tap et us_front, ou l'étiquetage
+des échantillons), que la csim ne reproduit pas. Le 7020 est revenu en cmts1 (sha256 vérifiés).
