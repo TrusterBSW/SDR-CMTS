@@ -1408,3 +1408,9 @@ carte est celui à ±4 MHz de son oscillateur, du côté de l'autre carte (298 M
 carte coupée non plus de façon nette. Avec le 7020 à 35 dB et le 7010 à 30 dB : 7 canaux agrégés, 10 min de TCP
 descendant (4 flux) à 318-324 Mbit/s, ping de 1000 octets 0,1 % de pertes, cartes à 39 et 33,5 °C, aucun retard.
 Pour les 8 canaux : éviter ±4 MHz de l'oscillateur de chaque carte (option de décalage à ajouter côté carte).
+Ce n'est pas la puissance totale à l'entrée du modem : à 32/32 et 33/33 dB, le canal 298 décroche encore et le TCP
+descendant s'effondre (2-4 Mbit/s). sdr-cmts tient maintenant à l'écart un canal agrégé perdu deux fois en 2 min
+(30 s, puis le double à chaque nouvelle perte, 10 min au plus ; test dans `tests/test_cm_status.py`), mais à 30/30 dB
+le TCP reste bas : 298 perd des paquets même quand le modem le garde. Les pertes de ping de 12-16 % des essais courts
+venaient des premières secondes après l'enregistrement (canaux en cours d'acquisition) : 30 s plus tard, à 35/30 dB,
+0 % de 56 à 1472 octets.
