@@ -1355,3 +1355,18 @@ TCP 0,4-0,6 Mbit/s, UDP à 5 Mbit/s 18-22 % de pertes, sans rafale ratée au dé
 « none » (dont les grants en avance non remplis) ; une MAP 8 ms en avance au lieu de 4 n'y change rien. À suivre :
 une capture brute (7010) pendant l'envoi dira si le modem émet dans ces grants. Le descendant non acquis a changé :
 canal 3 (314 MHz) avant, canal 4 (322 MHz) à 14:46.
+
+Suite de l'envoi montant (le 7010 en capture brute, RX1 sur le même répartiteur) : pendant un envoi UDP à 5 Mbit/s,
+le modem émet 53 % du temps (188 rafales/s, 0,3 à 6,4 ms, grants collés) et la carte les trouve toutes : 911 rafales
+IUC 10 trouvées en 5 s, et les 74 « none » sont exactement les grants en avance laissés vides. Toutes les trames
+concaténées reçues sont intactes (1472 sur 1472, FCS bons) ; le pont montant passe ce qu'iperf reçoit. Les pertes
+(17-23 %) sont donc dans la file du modem, qui manque de grants pour ses vraies demandes : sans grants en avance
+(`--grant-ahead-ms 0`), 66-74 % de pertes et ~8 grants demandés par seconde ; il envoie peu de requêtes (≈ 1,4 REQ/s
+décodées, 28 requêtes piggyback sur 312 trames). `--grant-ahead-scale 1-2 --grant-ahead-every 1` : UDP 4,1 Mbit/s
+reçus sur 5, TCP 0,5 Mbit/s. À creuser : la boucle requête → grant avec les 15 ms d'avance du descendant de l'edge PHY
+(et l'Ack Time des MAP qui suit les résultats de la carte).
+
+Descendants non acquis (demande de l'utilisateur) : sur 7 enregistrements, le canal 3 (314 MHz) manque 2 fois, le
+canal 4 (322 MHz) 2 fois, les 4 sont acquis 3 fois ; à 25 dB au lieu de 30 dB, encore 1 fois sur 3 (canal 4) : ce n'est
+pas une question de niveau seul. Une fois en ligne, le Sagem ne répond plus en SNMP (192.168.100.1, ni par 10.10.0.10)
+et sa page web demande un mot de passe : sa table des descendants n'est lisible qu'avant l'enregistrement.
