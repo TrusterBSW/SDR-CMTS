@@ -1436,3 +1436,22 @@ Rate montant 1 Gbit/s, Max Traffic Burst 64 000 octets, file de 128 Ko, Max Conc
 concatène jusqu'à 22 Ko), grants de 255 mini-slots au plus (6,4 ms), une requête piggyback lue par rafale ; UDP à
 10 Mbit/s passé à 98,8 %, TCP 6,7 Mbit/s (aller-retour de ~70 ms et pertes restantes). À faire au prochain créneau :
 UDP 15, 20, 25, 30 Mbit/s et le facteur limitant. Fin des essais le 30/11 à 22:46, cartes à 89,75 dB, cave coupée.
+
+Débit descendant, analyse sur papier (demande de l'utilisateur). Le nominal d'un canal J.83-A 256-QAM à 6,952 Msym/s :
+55,616 Mbit/s bruts, 51,254 après le Reed-Solomon (188/204), 50,16 de charge MPEG (184/188), ~50,03 après le pointeur
+DOCSIS. Une trame de 1448 octets TCP coûte 1529 octets DOCSIS (en-tête MAC 6, en-tête étendu DSID ~5, Ethernet 14,
+IP + TCP avec horodatage 52, FCS 4) : 94,7 %, soit 47,4 Mbit/s de TCP par canal secondaire. Le primaire porte en plus
+les MAP (une toutes les 2 ms, ~2 paquets TS : ~1,5 Mbit/s), SYNC, UCD et MDD (négligeables). Nominal TCP : 188 Mbit/s
+à 4 canaux, 283 à 6, 330 à 7, 378 à 8. Mesuré : 184 à 4 (98 %), 279 à 6 (99 %, B210, 12/10), 318-324 à 7 (97 %),
+343-364 à 8 (91-96 %, 370 en essai court, 98 %). Le descendant est donc à sa limite physique ; il ne reste que 2 à 9 %.
+Ce qui les mange, par ordre de vraisemblance :
+- les à-coups de TCP sur un aller-retour de ~70 ms (4 flux, minutes à 343 puis 364) : fenêtres et retransmissions,
+  probablement après une perte ou un réordonnancement entre canaux (le modem remet en ordre par DSID) ;
+- les ACK montants (~1/40 du débit descendant, 8-9 Mbit/s à 360 Mbit/s) : le montant en passe 10 sans perte notable ;
+- ni le processeur du 9500, ni les cartes (aucun retard, aucun sous-débit ; 4 canaux sont la limite du 7010, ~23 000
+  trames/s, atteinte et tenue), ni le Max Sustained Rate du fichier de config (1 Gbit/s), ni l'ordonnanceur
+  d'agrégation (les 8 canaux ont des remplissages égaux dans le pont), ni le routeur NAT du Sagem ou le mini PC
+  (370 Mbit/s atteints en essai court).
+Essais utiles au prochain créneau : (1) UDP descendant à 400 Mbit/s offerts, pour voir le débit utile brut sans TCP ;
+(2) iperf3 à 1, 4 et 8 flux et `ss -ti` côté serveur (retransmissions, cwnd) ; (3) compteurs du pont par canal et
+trames jetées par CoDel (`--ds-aqm`) pendant la charge.
