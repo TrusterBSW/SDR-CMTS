@@ -36,6 +36,7 @@ Transmission: the board starts silent (attenuation 89.75 dB). The CMTS never low
 told (--edgephy-att): on the coax of a live network it would transmit."""
 import json
 import math
+import os
 import socket
 import struct
 import threading
@@ -256,6 +257,12 @@ def board_settings(p):
     """The /set parameters for the radio parameters p (sdr_cmts.py run_split)."""
     s = dict(freq=int(round(p["ep_freq0"])), qam=p["qams"][0], mask=p["ep_mask"], invert=int(bool(p["invert"])),
              scale=f"{p['scale']:.4f}")
+    # (diagnostic: SDR_CMTS_EP_MASK="host=0xb,...": some of a board's channels left off the air while the
+    # MDD / RCC still announce them, e.g. to tell an I/Q image from LO leakage)
+    for item in filter(None, os.environ.get("SDR_CMTS_EP_MASK", "").split(",")):
+        h, _, mk = item.partition("=")
+        if h.strip() == p.get("ep_host"):
+            s["mask"] = p["ep_mask"] & int(mk, 0)
     if p.get("ep_us_freq"):                    # (the 7020 image: the bursts' results, no samples)
         s.update(us_freq=int(round(p["ep_us_freq"])), us_enable=1, us_gate=3)
     else:
@@ -326,8 +333,8 @@ def edgephy_main(p, pk, q, stop_ev, log, clock=None):
         err = f"cadence {r['sample_rate']} : pas un nombre entier d'échantillons par symbole"
     elif r["samples_per_group"] != G:
         err = f"{r['samples_per_group']} éch./groupe au lieu de {G} (modulation ?)"
-    elif r["qam"] not in (0, p["qams"][0]) or (r["mask"] and r["mask"] != p["ep_mask"]):
-        err = f"carte en {r['qam']}-QAM masque {r['mask']:#x}, attendu {p['qams'][0]} / {p['ep_mask']:#x}"
+    elif r["qam"] not in (0, p["qams"][0]) or (r["mask"] and r["mask"] != board_settings(p)["mask"]):
+        err = f"carte en {r['qam']}-QAM masque {r['mask']:#x}, attendu {p['qams'][0]} / {board_settings(p)['mask']:#x}"
     if err:
         q.put(("fatal", f"edge PHY {host} : {err}"))
         return
