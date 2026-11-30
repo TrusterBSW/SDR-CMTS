@@ -18,7 +18,8 @@ edgephy_host = ["10.5.1.144", "10.5.1.96"]  # the 7020 first, then the 7010
 [downstream]
 freq = 306e6                # primary, on the first board
 ds_channels = 8             # 4 + 4 (a 7010 at 6 channels: 10, with ds_layout = "up")
-ds_layout = "around"        # 282-306 on the 7020, 314-338 on the 7010
+ds_layout = "around"        # 282-306 on the 7020, then the 7010
+ds_gap = "306e6:48e6"       # the 7010 on 362-386 MHz: each board's images at +/-41.712 MHz miss the other's channels
 
 [upstream]
 us_channels = 1             # the 7020's, 53-65 MHz

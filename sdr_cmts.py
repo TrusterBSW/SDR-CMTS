@@ -118,6 +118,15 @@ def us_channels(a):
     return [(k + 1, a.us_freq + k * a.us_spacing) for k in range(a.us_channels)]
 
 
+def _ds_gap(v):
+    """--ds-gap F:G -> (F, G) in Hz."""
+    try:
+        f, g = (float(x) for x in v.split(":"))
+    except ValueError:
+        raise argparse.ArgumentTypeError("F:G attendu (Hz), par exemple 306e6:48e6") from None
+    return f, g
+
+
 def ds_channels(a):
     """[(DCID, frequency)] of the downstream channels; the first one is primary."""
     k = 0                                           # index of the primary among the frequencies
@@ -130,6 +139,9 @@ def ds_channels(a):
         # channels within ~6.7 MHz of them into the upstream channels; 306-346 sat on the 6th
         k = (a.ds_channels - 1) // 2
     freqs = [a.freq + (j - k) * a.ds_spacing for j in range(a.ds_channels)]
+    if getattr(a, "ds_gap", None):                 # "F:G": the channels above F moved up by G (Hz)
+        above, gap = a.ds_gap
+        freqs = [f + gap if f > above else f for f in freqs]
     if os.environ.get("SDR_CMTS_PRIMARY_IDX"):     # diagnostic: the k-th frequency is the primary
         k = int(os.environ["SDR_CMTS_PRIMARY_IDX"])
     freqs = [freqs[k]] + freqs[:k] + freqs[k + 1:]
@@ -2186,6 +2198,11 @@ def parser():
                    help="B210, J.83 encoding, shaping and timed send in a process of their own "
                         "(cmts/radio.py): their GIL no longer shared with the MAC layer and the bridge")
     g.add_argument("--ds-spacing", type=float, default=8e6, help="spacing of the bonded downstream channels (Hz)")
+    g.add_argument("--ds-gap", type=_ds_gap, default=None, metavar="F:G",
+                   help="the downstream channels above F moved up by G (Hz), e.g. 306e6:48e6: two edge PHY boards "
+                        "kept apart so that neither one's images at +/-41.712 MHz (its sample rate) fall on the "
+                        "other's channels (7020 + 7010 adjacent, 282-338 MHz: 298 and 322 MHz lost again and "
+                        "again; 282-306 + 362-386 MHz: 8 channels, 370 Mbit/s, 2026-11-30)")
     g.add_argument("--ds-layout", choices=("up", "around"), default="around",
                    help="bonded downstream channels: 'up' from --freq every --ds-spacing; 'around': --freq (the "
                         "primary) in the middle, the others on both sides (6 channels: the only layout where the "

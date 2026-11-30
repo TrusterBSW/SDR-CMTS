@@ -1414,3 +1414,12 @@ descendant s'effondre (2-4 Mbit/s). sdr-cmts tient maintenant à l'écart un can
 le TCP reste bas : 298 perd des paquets même quand le modem le garde. Les pertes de ping de 12-16 % des essais courts
 venaient des premières secondes après l'enregistrement (canaux en cours d'acquisition) : 30 s plus tard, à 35/30 dB,
 0 % de 56 à 1472 octets.
+
+Cause trouvée (essais à canaux coupés, `SDR_CMTS_EP_MASK`, diagnostic) : le 7020 seul à 35 dB acquiert 298 MHz, avec
+ou sans son miroir 290 MHz ; à 30/30, 298 tient dès que le 7010 coupe son canal 338 MHz, et 322 dès que le 7020 coupe
+282 MHz. Chaque carte replie ses canaux à ±41,712 MHz (sa cadence) : 338 − 41,7 = 296,3 MHz tombe sur 298, 282 + 41,7 =
+323,7 MHz sur 322. Nouvelle option `--ds-gap F:G` (les canaux au-dessus de F décalés de G) : avec `306e6:48e6`, le 7020
+sur 282-306 MHz et le 7010 sur 362-386 MHz, les replis de chacun tombent hors des canaux de l'autre (`configs/edgephy-multi.toml`).
+T92 à 8 canaux, 30/30 dB, 10 min de TCP descendant en 4 flux (21:27-21:37) : 343-364 Mbit/s chaque minute,
+aucune MDD perdue, 8 canaux agrégés de bout en bout, ping de 1000 octets 0,05 % de pertes (1 sur 2000), cartes à 39 et
+34 °C (ventilateur), aucun retard.
