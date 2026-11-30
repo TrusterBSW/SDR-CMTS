@@ -1372,3 +1372,11 @@ mais le modem le récupère quelques secondes plus tard et le signale par CM-STA
 « MDD retrouvé ») : sdr-cmts le remet dans l'agrégation, les 4 canaux servent à chaque fois (9 cas sur 9 dans les
 journaux du 30/11). Le modem conclut simplement son enregistrement avant d'avoir accroché le dernier canal (MULPI 8.4). Une fois en ligne, le Sagem ne répond plus en SNMP (192.168.100.1, ni par 10.10.0.10)
 et sa page web demande un mot de passe : sa table des descendants n'est lisible qu'avant l'enregistrement.
+
+Montant, suite : les pertes ne dépendent pas de la charge (UDP 15 % dès 2 Mbit/s ; ping de 500-1400 octets 5 %, de 56
+octets 0 %), et ni les grants en avance, ni une MAP 8 ms en avance, ni des requêtes cumulées (diagnostic
+`SDR_CMTS_REQ_ADD`), ni une plus grande file du modem n'y changent rien. Elles viennent d'environ 30 % des rafales IUC 10
+que la carte trouve mais rate au premier mot de code (« échec 5 au mot 0 », MER de 15 à 36 dB). Les mêmes rafales,
+renvoyées en symboles (`SDR_CMTS_EDGE_DUMP_DIR`, activé une fois le modem enregistré par le fichier `<dir>/on`), se
+décodent sur le PC à 206 sur 207, même avec un gain pris sur les 16 premiers symboles : le défaut est dans le passage
+symboles → octets de la carte (niveau de décision, slicer, entrée de us_rs), à corriger dans us_engine côté carte.
