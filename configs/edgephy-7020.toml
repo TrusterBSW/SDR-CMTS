@@ -9,7 +9,7 @@
 
 [radio]
 sdr = "edgephy"
-edgephy_host = "10.5.1.144"  # the Fishball 7020 (10.5.1.96 is the 7010)
+edgephy_host = "fishball7020.local"  # the Fishball 7020 by mDNS (DHCP address: 10.5.1.144, then .145); the 7010 is 10.5.1.96
 # edgephy_att = 40          # TX attenuation (dB); unset = left as it is on the board
 # edgephy_iface = "enp4s0"  # when another link (Wi-Fi) is on the board's subnet
 

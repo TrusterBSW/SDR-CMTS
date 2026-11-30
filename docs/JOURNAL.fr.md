@@ -1437,21 +1437,31 @@ concatène jusqu'à 22 Ko), grants de 255 mini-slots au plus (6,4 ms), une requ�
 10 Mbit/s passé à 98,8 %, TCP 6,7 Mbit/s (aller-retour de ~70 ms et pertes restantes). À faire au prochain créneau :
 UDP 15, 20, 25, 30 Mbit/s et le facteur limitant. Fin des essais le 30/11 à 22:46, cartes à 89,75 dB, cave coupée.
 
-Débit descendant, analyse sur papier (demande de l'utilisateur). Le nominal d'un canal J.83-A 256-QAM à 6,952 Msym/s :
-55,616 Mbit/s bruts, 51,254 après le Reed-Solomon (188/204), 50,16 de charge MPEG (184/188), ~50,03 après le pointeur
-DOCSIS. Une trame de 1448 octets TCP coûte 1529 octets DOCSIS (en-tête MAC 6, en-tête étendu DSID ~5, Ethernet 14,
-IP + TCP avec horodatage 52, FCS 4) : 94,7 %, soit 47,4 Mbit/s de TCP par canal secondaire. Le primaire porte en plus
-les MAP (une toutes les 2 ms, ~2 paquets TS : ~1,5 Mbit/s), SYNC, UCD et MDD (négligeables). Nominal TCP : 188 Mbit/s
-à 4 canaux, 283 à 6, 330 à 7, 378 à 8. Mesuré : 184 à 4 (98 %), 279 à 6 (99 %, B210, 12/10), 318-324 à 7 (97 %),
-343-364 à 8 (91-96 %, 370 en essai court, 98 %). Le descendant est donc à sa limite physique ; il ne reste que 2 à 9 %.
-Ce qui les mange, par ordre de vraisemblance :
-- les à-coups de TCP sur un aller-retour de ~70 ms (4 flux, minutes à 343 puis 364) : fenêtres et retransmissions,
-  probablement après une perte ou un réordonnancement entre canaux (le modem remet en ordre par DSID) ;
-- les ACK montants (~1/40 du débit descendant, 8-9 Mbit/s à 360 Mbit/s) : le montant en passe 10 sans perte notable ;
-- ni le processeur du 9500, ni les cartes (aucun retard, aucun sous-débit ; 4 canaux sont la limite du 7010, ~23 000
-  trames/s, atteinte et tenue), ni le Max Sustained Rate du fichier de config (1 Gbit/s), ni l'ordonnanceur
-  d'agrégation (les 8 canaux ont des remplissages égaux dans le pont), ni le routeur NAT du Sagem ou le mini PC
-  (370 Mbit/s atteints en essai court).
-Essais utiles au prochain créneau : (1) UDP descendant à 400 Mbit/s offerts, pour voir le débit utile brut sans TCP ;
-(2) iperf3 à 1, 4 et 8 flux et `ss -ti` côté serveur (retransmissions, cwnd) ; (3) compteurs du pont par canal et
-trames jetées par CoDel (`--ds-aqm`) pendant la charge.
+Le descendant est à sa limite physique : nominal TCP (J.83-A 256-QAM, 6,952 Msym/s, 51,25 Mbit/s de TS par canal,
+94,7 % de TCP utile par trame) 188 / 283 / 330 / 378 Mbit/s pour 4 / 6 / 7 / 8 canaux, mesuré 184 / 279 / 320 / 343-370.
+
+Débit montant, analyse sur papier (demande de l'utilisateur, sans essai). Nominal du canal : 5,12 Msym/s en 64-QAM,
+30,72 Mbit/s bruts ; Reed-Solomon de l'IUC 10 (k 224, T 8 : 224/240) 93,3 % ; préambule de 52 symboles et garde de 8
+pour une rafale de 255 mini-slots (32 640 symboles) : 0,2 % ; trame de 1472 octets UDP dans 1529 octets DOCSIS (en-tête
+MAC 6, requête piggyback 5, Ethernet 14, IP + UDP 28, FCS 4) : 96,3 % ; région de contention de 8 mini-slots par MAP :
+10 % d'une MAP de 2 ms (80 mini-slots), 2,5 % d'une MAP allongée à 320 ; maintenance initiale (48 mini-slots toutes les
+25 MAP une fois le modem en ligne) et station (12 mini-slots par seconde) négligeables. UDP utile attendu : 25 à
+27 Mbit/s. Mesuré : 9,82 reçus sur 10 offerts (le plafond n'a pas encore été cherché).
+TCP : 6,7 Mbit/s seul, 5,9 en charge bidirectionnelle avec 4244 retransmissions en 10 min (1,4 % des segments). Sur un
+aller-retour de ~70 ms, la loi de Mathis (Reno) donne 6,4 Mbit/s pour 0,1 % de pertes, 2,9 pour 0,5 % : le TCP montant
+est limité par les pertes, pas par la capacité. Classement des limites :
+1. Les rafales de données encore ratées par la carte (29 sur toutes les mesures courtes, 384 en 10 min de charge, soit
+   0,6 par seconde) : chacune porte plusieurs trames concaténées (jusqu'à 22 Ko, une quinzaine de trames), d'où un
+   taux de pertes de trames bien supérieur au taux de rafales ratées. Elles viennent des rafales longues (9 000 à 32 000
+   symboles), où le LMS à pas fixe de la carte dérive (session 7020).
+2. L'aller-retour de ~70 ms (descendant de l'edge PHY émis 15 ms en avance, boucle requête → grant d'une MAP de plus,
+   file de la carte) : il multiplie l'effet de chaque perte sur TCP ; il ne limite pas l'UDP.
+3. La boucle requête → grant elle-même : avec les grants en avance et ~370 requêtes piggyback par seconde, le modem
+   reçoit plus de grants qu'il n'en remplit (une partie revient vide) ; ce n'est pas elle qui plafonne aujourd'hui.
+4. Ne limitent pas : le fichier de config (Max Sustained Rate 1 Gbit/s, Max Traffic Burst 64 000 octets, file de
+   128 Ko), la taille des grants (255 mini-slots ≈ 24 Ko), le processeur de la MAC du 9500 et de cmts_tx (retard des
+   résultats 5 à 19 ms, aucune commande refusée), le routeur du Sagem et le mini PC.
+Essais à faire en premier : (1) UDP montant à 15, 20, 25 et 30 Mbit/s, avec le compte des rafales ratées et de leur
+longueur ; (2) le même TCP en limitant la taille des rafales (Max Concatenated Burst TLV 24.14 dans le fichier de config,
+ou des grants plus petits) : moins de trames perdues par rafale ratée, moins de dérive du LMS ; (3) iperf3 TCP à 4 flux
+et `ss -ti` côté serveur pour séparer les pertes de la fenêtre.

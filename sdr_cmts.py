@@ -241,7 +241,13 @@ def board_groups(chans, slots, usb=0, why=""):
 
 
 def edgephy_hosts(a):
-    return [h.strip() for h in str(getattr(a, "edgephy_host", "") or "").split(",") if h.strip()]
+    """--edgephy-host as a list of addresses: names (a .local name by mDNS: the Fishball 7020's DHCP
+    address changes, fishball7020.local does not) resolved once, the first time."""
+    hosts = [h.strip() for h in str(getattr(a, "edgephy_host", "") or "").split(",") if h.strip()]
+    if any(not re.fullmatch(r"[0-9.]+", h) for h in hosts):
+        hosts = [edgephy.resolve_host(h, log) for h in hosts]
+        a.edgephy_host = ",".join(hosts)
+    return hosts
 
 
 def edgephy_atts(a, n):
@@ -2041,7 +2047,9 @@ def parser():
                         "upstream bursts, found from its /status: cmts/edge_upstream.py). b210 or bladerf with "
                         "--edgephy-host: edge PHY boards add downstream channels behind the USB radio(s)")
     g.add_argument("--edgephy-host", default="",
-                   help="--sdr edgephy: the board's address (UDP 1100-1102, HTTP 8080); several boards: a,b,... "
+                   help="--sdr edgephy: the board's address (UDP 1100-1102, HTTP 8080), or its name (a .local name "
+                        "found by mDNS, without avahi on the host: fishball7020.local, whatever its DHCP address); "
+                        "several boards: a,b,... "
                         "(the first one primary: primary channel, SYNC/MAP, the upstream; the others add downstream "
                         "channels, e.g. a Fishball 7020 then Fishball 7010s; channels split by what each board's "
                         "/status says it can send). With --sdr b210 (or bladerf): boards behind the B210(s), "

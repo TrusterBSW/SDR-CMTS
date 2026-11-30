@@ -253,6 +253,99 @@ def follow_step(n_ideal, next_n, hyst=0.75):
     return next_n, 0
 
 
+def mdns_resolve(name, timeout=1.0, tries=3, server=("224.0.0.251", 5353)):
+    """IPv4 address of `name` (a .local name) by a multicast DNS query, as a "legacy unicast" one
+    (RFC 6762 6.7: from a port other than 5353, the responder answers to it directly): no
+    avahi / nss-mdns needed on the host (the 9500 has neither); a board's avahi answers for its
+    hostname (the Fishball 7020: fishball7020.local). None when nothing answers."""
+    qname = b"".join(bytes([len(x)]) + x.encode() for x in name.rstrip(".").split(".")) + b"\0"
+    qid = int.from_bytes(os.urandom(2), "big")
+    query = struct.pack(">HHHHHH", qid, 0, 1, 0, 0, 0) + qname + struct.pack(">HH", 1, 0x8001)
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 255)
+        s.settimeout(timeout)
+        for _ in range(tries):
+            s.sendto(query, server)
+            try:
+                while True:
+                    d, _src = s.recvfrom(1500)
+                    ip = _mdns_a(d, qname)
+                    if ip:
+                        return ip
+            except socket.timeout:
+                continue
+    finally:
+        s.close()
+    return None
+
+
+def _mdns_a(d, qname):
+    """The A record of `qname` in a DNS answer, or None."""
+    def skip_name(i):
+        while i < len(d):
+            n = d[i]
+            if n == 0:
+                return i + 1
+            if n & 0xC0 == 0xC0:
+                return i + 2
+            i += 1 + n
+        return len(d)
+
+    def read_name(i, depth=0):
+        out = b""
+        while i < len(d) and depth < 8:
+            n = d[i]
+            if n == 0:
+                return out + b"\0"
+            if n & 0xC0 == 0xC0:
+                return out + read_name(((n & 0x3F) << 8) | d[i + 1], depth + 1)
+            out += d[i:i + 1 + n]
+            i += 1 + n
+        return out
+
+    if len(d) < 12:
+        return None
+    _id, flags, qd, an, ns, ar = struct.unpack(">HHHHHH", d[:12])
+    if not flags & 0x8000:                            # a query, not an answer
+        return None
+    i = 12
+    for _ in range(qd):
+        i = skip_name(i) + 4
+    for _ in range(an + ns + ar):
+        nm = read_name(i)
+        i = skip_name(i)
+        if i + 10 > len(d):
+            return None
+        typ, _cls, _ttl, rdlen = struct.unpack(">HHIH", d[i:i + 10])
+        i += 10
+        if typ == 1 and rdlen == 4 and nm.lower() == qname.lower():
+            return socket.inet_ntoa(d[i:i + 4])
+        i += rdlen
+    return None
+
+
+def resolve_host(h, log=print):
+    """A board's address: as given, or, for a name, resolved (a .local name by mDNS, see
+    mdns_resolve; others by the system). SystemExit when it cannot be found."""
+    try:
+        socket.inet_aton(h)
+        return h
+    except OSError:
+        pass
+    ip = mdns_resolve(h) if h.endswith(".local") else None
+    if ip is None:
+        try:
+            ip = socket.gethostbyname(h)
+        except OSError:
+            ip = None
+    if ip is None:
+        raise SystemExit(f"--edgephy-host : {h} introuvable" + (" (pas de réponse mDNS : carte éteinte, ou son avahi "
+                                                                "arrêté ?)" if h.endswith(".local") else ""))
+    log(f"edge PHY {h} : {ip}")
+    return ip
+
+
 def board_settings(p):
     """The /set parameters for the radio parameters p (sdr_cmts.py run_split)."""
     s = dict(freq=int(round(p["ep_freq0"])), qam=p["qams"][0], mask=p["ep_mask"], invert=int(bool(p["invert"])),
