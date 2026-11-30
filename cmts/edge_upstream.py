@@ -479,8 +479,21 @@ class EdgeUpstream:
         good = frame is not None or r.get("mer", 0.0) >= {4: 16.0, 6: 21.0}.get(prof.bps, 99.0)
         if p.gsym and prof.bps > 2 and p.sid in self.eq and good and "taps" in r:
             q = self.eq[p.sid]
-            q["w"], q["n"] = np.asarray(r["taps"]), q["n"] + 1      # learnt by the FPGA, for this modem's next grant
+            w = np.asarray(r["taps"])
+            # without the burst's own carrier phase (the main tap made real): each burst of a modem
+            # starts at another phase, which the board takes from its preamble
+            m = w[np.argmax(np.abs(w))]
+            if abs(m) > 0:
+                w = w * (np.conj(m) / abs(m))
+            q["w"], q["n"] = w, q["n"] + 1                  # learnt by the FPGA, for this modem's next grant
             q["words"] = usr.taps_words(q["w"])
+        elif p.gsym and prof.bps > 2 and p.sid in self.eq and frame is None and self.eq[p.sid]["w"] is not None:
+            # a data burst lost with poor MER from the kept taps: back to the unit equalizer, as the
+            # host receiver refits after a failure (taps kept from a long burst stayed wrong: every
+            # later burst at 15-17 dB, the upload stopped, 2026-11-30)
+            q = self.eq[p.sid]
+            q["w"], q["words"] = None, usr.UNIT_WORDS
+            self.stats["eq_reset"] += 1
         if p.iuc == mac.IUC_REQUEST and b.frame is None and b.rho < 0.6:
             self.stats["false_pre"] += 1                   # the tail of a data burst just before the request slots
             return

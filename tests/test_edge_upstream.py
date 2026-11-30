@@ -113,9 +113,26 @@ for k in (0, 1):
     sock.out.clear()
     up.add_grants(steps[k])
     want = ephm_file(k)
-    check(f"étape {k} : commandes EPHM identiques à l'octet à celles de la simulation des cœurs",
-          sock.out == want, f"{len(sock.out)} datagrammes / {len(want)}, "
-          f"{sum(map(len, sock.out))} / {sum(map(len, want))} octets")
+    if k == 0:
+        check(f"étape {k} : commandes EPHM identiques à l'octet à celles de la simulation des cœurs",
+              sock.out == want, f"{len(sock.out)} datagrammes / {len(want)}, "
+              f"{sum(map(len, sock.out))} / {sum(map(len, want))} octets")
+    else:
+        # the taps learnt in step 0 go out without that burst's carrier phase (main tap made real,
+        # 2026-11-30); the cores were simulated with them as learnt: same commands but for that rotation
+        got_w = np.frombuffer(b"".join(c[8:] for c in sock.out), "<u4").reshape(-1, usr.CMD)
+        ref_w = np.frombuffer(b"".join(c[8:] for c in want), "<u4").reshape(-1, usr.CMD)
+        same = got_w.shape == ref_w.shape and np.array_equal(np.delete(got_w, range(10, 21), 1),
+                                                              np.delete(ref_w, range(10, 21), 1))
+        rot_ok = same
+        for g_, r_ in zip(got_w, ref_w) if same else ():
+            if np.array_equal(g_[10:21], r_[10:21]):
+                continue
+            t = np.array([((v & 0xffff) ^ 0x8000) - 0x8000 + 1j * (((v >> 16) ^ 0x8000) - 0x8000) for v in r_[10:21].astype(np.int64)]) / usr.Q
+            m = t[np.argmax(np.abs(t))]
+            rot_ok &= tuple(int(v) for v in g_[10:21]) == usr.taps_words(t * np.conj(m) / abs(m))
+        check(f"étape {k} : commandes EPHM identiques à celles de la simulation des cœurs, taps apprises sans leur phase",
+              same and rot_ok, f"{len(sock.out)} datagrammes / {len(want)}, mots hors taps identiques {same}, taps {rot_ok}")
     n_msg = 0
     for d in ephb(messages(k), seq0=100 * k, frag=1400 if k else 8192, shuffle=bool(k)):
         m = board.datagram(d)
