@@ -1311,5 +1311,8 @@ deviennent « found », mais toutes au niveau du bruit (P médiane 2685, max 383
 csim ; niveau médian 10 dB) : us_front ne voit jamais les rafales du modem. La sonde `chan_dbfs` mesure le flux même
 qui entre dans us_front (une seule voie dans cmts1) : le canal QAM vu à −43 dBFS venait du TX du 7020 lui-même, par le
 coax ; le niveau des rafales du modem sur le RX1 du 7020 n'a jamais été mesuré (sonde instantanée de 6 µs). Le 7010
-les reçoit, le 7020 non : à vérifier, le port du coupleur où arrive le montant du modem et ceux qui vont aux deux
-cartes (une prise directionnelle ne renvoie le montant que d'un côté) ; sonde à maximum tenu en préparation.
+les reçoit, le 7020 non. Câblage décrit par l'utilisateur : modem → S13 (1/3) → S3 (1/2) → 8 dB → S_RX (1/2) → RX1
+du 7010 et RX1 du 7020 ; les deux TX1 par S_TX (1/2) sur l'autre sortie de S3. Le chemin du montant est symétrique :
+le RX1 du 7020 reçoit le modem au niveau du 7010 (−30 dBFS au gain 20). Le défaut est donc dans le 7020, entre l'ADC
+et us_front (réglages RF relus identiques : port A, gain manuel 20 dB, oscillateur 72 MHz, bande 36 MHz) ; une sonde
+à maximum tenu à l'entrée d'us_front est en préparation pour le dire.
