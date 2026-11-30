@@ -471,7 +471,13 @@ class EdgeUpstream:
                 b.info = dict(kind="SEG", total=len(frame), **b.info)
         else:
             b.error = f"FPGA : échec {r.get('fail')} au mot {r.get('badcw')}"
-        if p.gsym and prof.bps > 2 and p.sid in self.eq and frame is not None:
+        # the taps the board learnt over the burst, for this modem's next grant: also from a burst whose
+        # first codeword failed, when the equalized data came out clean (MER over the whole burst): the
+        # FPGA starts from these taps, and from the unit equalizer its first data symbols are decided
+        # before it converges (7020, 2026-11-30: codeword 0 of every 16/64-QAM burst lost, the others
+        # good, so no burst ever decoded and the taps were never kept)
+        good = frame is not None or r.get("mer", 0.0) >= {4: 16.0, 6: 21.0}.get(prof.bps, 99.0)
+        if p.gsym and prof.bps > 2 and p.sid in self.eq and good and "taps" in r:
             q = self.eq[p.sid]
             q["w"], q["n"] = np.asarray(r["taps"]), q["n"] + 1      # learnt by the FPGA, for this modem's next grant
             q["words"] = usr.taps_words(q["w"])
