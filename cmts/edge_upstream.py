@@ -212,6 +212,12 @@ class EdgeUpstream:
         self.sweep_ts = int(float(os.environ.get("SDR_CMTS_EDGE_SWEEP_MS", 0)) * 1e-3 * TS_RATE)
         self._sweep_next, self._sweep_ck = None, set()
         self._sweep_im = collections.deque(maxlen=4096)    # (command tick of the IM start, of its end)
+        # (diagnostic: SDR_CMTS_EDGE_DUMP_DIR=dir: the data bursts' symbols, dumped by the board, saved there)
+        self.dump_dir = os.environ.get("SDR_CMTS_EDGE_DUMP_DIR") or None
+        self._dump_meta, self._dumps = {}, 0
+        if self.dump_dir:
+            os.makedirs(self.dump_dir, exist_ok=True)
+            log(f"[US-FPGA] (diagnostic) symboles des rafales de données enregistrés dans {self.dump_dir}")
         if self.sweep_ts:
             log(f"[US-FPGA] (diagnostic) balayage : fenêtres IM de {self.sweep_ts / TS_RATE * 1e3:.0f} ms bout à "
                 f"bout, aucune rafale remise à la MAC")
@@ -384,8 +390,16 @@ class EdgeUpstream:
         while len(self.pend) > 8192:
             self.pend.popitem(last=False)
             self.stats["no_answer"] += 1
-        return usr.command_fast(ck, bps, prew, a, min(npos, (1 << 20) - 1), nsym, p.seed if p.scrambler else 0,
-                                self._rho_w, tapw, lms=lms, chan=self.chan, mu=13 if learnt else 12, multi=multi, **rs)
+        c = usr.command_fast(ck, bps, prew, a, min(npos, (1 << 20) - 1), nsym, p.seed if p.scrambler else 0,
+                             self._rho_w, tapw, lms=lms, chan=self.chan, mu=13 if learnt else 12, multi=multi, **rs)
+        if self.dump_dir and data:
+            # (diagnostic: the board sends the data burst's symbols back instead of decoding them)
+            c = bytearray(c)
+            c[2] |= 1 << 3                             # bit 19 of word 0: dump
+            self._dump_meta[ck] = dict(iuc=iuc, sid=sid, bps=bps, nsym=nsym, seed=p.seed if p.scrambler else 0,
+                                       gsym=gsym, lms=lms, **rs)
+            c = bytes(c)
+        return c
 
     # ------------------------------------------------------------ results
     def result(self, r):
@@ -419,6 +433,13 @@ class EdgeUpstream:
             self._lag_recent = (time.monotonic(), lag)
 
     def _result(self, r, p):
+        meta = self._dump_meta.pop(r["cookie"], None) if self.dump_dir else None
+        if meta is not None and r.get("sym") is not None:
+            self._dumps += 1
+            np.savez(os.path.join(self.dump_dir, f"burst{self._dumps:04d}.npz"), sym=r["sym"], P=r["P"],
+                     level=r["level"], f0=r.get("f0", 0.0), tick=4 * r["pos"], **meta)
+            self.stats["dumped"] += 1
+            return
         if r["cookie"] in self._sweep_ck:
             self._sweep_ck.discard(r["cookie"])
             return self._sweep_result(r, p)
