@@ -205,6 +205,15 @@ class EdgeUpstream:
             self._prew[mac.IUC_INIT_MAINT] = usr.preamble_words(self.prof[mac.IUC_INIT_MAINT].preamble[:n_im])
             log(f"[US-FPGA] (diagnostic) préambule IM cherché sur ses {n_im} premiers symboles")
         self._rho_w = int(round(rho * 5 * 256))
+        # (diagnostic: instead of the MAP's windows, back-to-back Initial Maintenance searches of
+        # SDR_CMTS_EDGE_SWEEP_MS each (< 100 ms: npos under 2^20), their results only logged ([SWEEP]):
+        # where an unranged modem's bursts are, whatever the windows)
+        self.sweep_ts = int(float(os.environ.get("SDR_CMTS_EDGE_SWEEP_MS", 0)) * 1e-3 * TS_RATE)
+        self._sweep_next, self._sweep_ck = None, set()
+        self._sweep_im = collections.deque(maxlen=4096)    # (command tick of the IM start, of its end)
+        if self.sweep_ts:
+            log(f"[US-FPGA] (diagnostic) balayage : fenêtres IM de {self.sweep_ts / TS_RATE * 1e3:.0f} ms bout à "
+                f"bout, aucune rafale remise à la MAC")
         bad = sorted(i for i in self.prof if i not in self._prew)
         if bad:
             log(f"[US-FPGA] !! profils sans préambule QPSK (IUC {', '.join(map(str, bad))}) : pas de démodulation "
@@ -233,6 +242,9 @@ class EdgeUpstream:
             self.stats["before_start"] += len(grants)
             return
         g = sorted((s, e, i & mac.IUC_MASK, sid, bool(i & mac.IUC_SEG)) for s, e, i, sid in grants)
+        if self.sweep_ts:
+            self._sweep(g)
+            return
         cmds, out = [], []
         for k, (s, e, iuc, sid, seg) in enumerate(g):
             p = self.prof.get(iuc)
@@ -258,6 +270,58 @@ class EdgeUpstream:
                     out.append(c)
         self.stats["commands"] += len(out)
         self.board.send(out)
+
+    def _sweep(self, g):
+        """(diagnostic, SDR_CMTS_EDGE_SWEEP_MS) back-to-back IM searches up to the end of this MAP."""
+        p = self.prof[mac.IUC_INIT_MAINT]
+        prew = self._prew.get(mac.IUC_INIT_MAINT)
+        if prew is None or not g:
+            return
+        end = max(e for _s, e, *_ in g)
+        for s, e, iuc, *_ in g:                        # the IM intervals' own starts, to compare with
+            if iuc == mac.IUC_INIT_MAINT:
+                self._sweep_im.append((self._ctick(s), self._ctick(e)))
+        if self._sweep_next is None:
+            self._sweep_next = g[0][0]
+        nsym = p.burst_symbols(68) - p.preamble.size
+        rs = dict(k=p.fec_k, ns=2 * p.fec_t, mode=3, lcs=p.last_cw_short, fill=0) if p.fec_t else {}
+        out = []
+        with self.lock:
+            while self._sweep_next < end:
+                s = self._sweep_next
+                self._sweep_next += self.sweep_ts
+                a = max(int(self._ctick(s)), self.prev_end)
+                npos = min(int((self._ctick(s + self.sweep_ts) - a) // 4), (1 << 20) - 1)
+                if npos < 8:
+                    continue
+                self.prev_end = a + 4 * npos
+                ck = self.cookie = (self.cookie + 1) & 0xFFFF
+                self.pend[ck] = Pending(start_ts=s, end_ts=s + self.sweep_ts, iuc=mac.IUC_INIT_MAINT,
+                                        sid=mac.SID_BROADCAST, seg=False, gsym=None, prof=p, tick0=a, nsym=nsym,
+                                        multi=False)
+                self._sweep_ck.add(ck)
+                out.append(usr.command_fast(ck, p.bps, prew, a, npos, nsym, p.seed if p.scrambler else 0,
+                                            self._rho_w, usr.UNIT_WORDS, lms=False, chan=self.chan, mu=12,
+                                            multi=False, **rs))
+        self.stats["commands"] += len(out)
+        self.board.send(out)
+
+    def _sweep_result(self, r, p):
+        st = usr.STATUS[r["status"] & 3]
+        self.stats[f"sweep_{st}"] += 1
+        if st != "found":
+            return
+        frame = r.get("frame")
+        L = p.prof.preamble.size
+        t = 4 * r["pos"]
+        near = min(self._sweep_im, key=lambda w: abs(t - w[0]), default=None)
+        im = (f", IM la plus proche : début {near[0]:.0f}, rafale à {(t - near[0]) / 41.712:+.1f} µs du début "
+              f"(IM de {(near[1] - near[0]) / 41.712:.0f} µs)") if near else ""
+        self.log(f"[SWEEP] trouvée au tick {4 * r['pos']} (fenêtre {p.tick0}, +{(4 * r['pos'] - p.tick0) / 41.712e3:.3f} ms) "
+                 f"P {r['P']} (rho {r['P'] / (5.0 * L * L):.2f}), niveau {10 * np.log10(max(r['level'], 1) / FULL ** 2):.1f} dBFS, "
+                 f"{r['freq']:+.0f} Hz, MER {r.get('mer128', 0):.1f} dB, "
+                 + (f"trame {frame[:16].hex()}" if frame is not None else f"échec {r.get('fail')} au mot {r.get('badcw')}")
+                 + im)
 
     def _command(self, s, e, iuc, sid, seg, nx, last=None):
         """last: start of the last request opportunity of a contention region (searched up to it)."""
@@ -345,6 +409,9 @@ class EdgeUpstream:
             self._lag_recent = (time.monotonic(), lag)
 
     def _result(self, r, p):
+        if r["cookie"] in self._sweep_ck:
+            self._sweep_ck.discard(r["cookie"])
+            return self._sweep_result(r, p)
         st = usr.STATUS[r["status"] & 3]
         if p.multi and st == "none":                       # end of a contention region
             self.stats["region_end"] += 1
