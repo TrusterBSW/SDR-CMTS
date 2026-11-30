@@ -1428,3 +1428,11 @@ Mesure des débits (question de l'utilisateur) : iperf3 de bout en bout, client 
 10.5.1.23 (192.168.0.19, derrière le routeur NAT du Sagem, dont l'adresse WAN est 10.10.0.11), serveur `iperf3 -s -B
 10.10.0.1` sur cmts0 du 9500 ; descendant en `-R`, 4 flux TCP : tout passe par le coax et le modem (record précédent :
 279 Mbit/s le 12/10, B210, 6 canaux).
+
+Montant au-delà de 10 Mbit/s : non mesuré. Le mini PC 10.5.1.23, redémarré vers 22:15, a perdu le lien Ethernet avec le
+Sagem (« carrier off » 92 s après son démarrage) et le 7020 avait aussi redémarré (cmts_tx relancé à la main). Le modem
+s'enregistrait mais il n'y avait plus de client derrière lui. Ce que l'on sait : fichier de config généré (Max Sustained
+Rate montant 1 Gbit/s, Max Traffic Burst 64 000 octets, file de 128 Ko, Max Concatenated Burst non fixé ; le modem
+concatène jusqu'à 22 Ko), grants de 255 mini-slots au plus (6,4 ms), une requête piggyback lue par rafale ; UDP à
+10 Mbit/s passé à 98,8 %, TCP 6,7 Mbit/s (aller-retour de ~70 ms et pertes restantes). À faire au prochain créneau :
+UDP 15, 20, 25, 30 Mbit/s et le facteur limitant. Fin des essais le 30/11 à 22:46, cartes à 89,75 dB, cave coupée.
