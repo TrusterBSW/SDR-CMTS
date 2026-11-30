@@ -1324,3 +1324,21 @@ par tcpdump (15 s, 52 139 blocs EUS1, 60 % des échantillons, la carte en perdan
 Sagem (rho 0,96-0,99, MER 13-23 dB, −9 à +1 dBFS en 8 bits) : le RX1, l'ADC et le DDC du 7020 reçoivent bien le modem.
 Le défaut est dans la chaîne de détection de l'image cmts1 sur la carte (entre le tap et us_front, ou l'étiquetage
 des échantillons), que la csim ne reproduit pas. Le 7020 est revenu en cmts1 (sha256 vérifiés).
+
+Trouvé (T91u) : un balayage de diagnostic (`SDR_CMTS_EDGE_SWEEP_MS=100`, fenêtres IM de 100 ms bout à bout à la
+place de celles des MAP) fait trouver et décoder par la carte 66 INIT-RNG-REQ en 75 s (P 22 000-28 000, MER 23 dB),
+tous à −134,7 µs du début de l'IM : le Sagem non ajusté arrive 135 µs en avance sur le 7020, une constante. La
+logique et le RTL de la carte étaient bons ; c'étaient mes fenêtres. L'IM est en tête de MAP, juste après la région de
+contention qui termine la MAP précédente ; la fenêtre « multi » de celle-ci allait jusqu'au début de l'IM et, les
+fenêtres du FPGA ne se recouvrant jamais (`prev_end`), celle de l'IM commençait à son début, sans l'avance permise par
+`--im-slack-us` (1 ms) : chaque INIT-RNG-REQ tombait dans la recherche REQ d'avant (autre préambule). Corrigé dans
+`cmts/edge_upstream.py` : la région de contention qui termine une MAP part avec la MAP suivante et, si celle-ci commence
+par une IM, elle est raccourcie de im_slack comme à l'intérieur d'une MAP (test dans `tests/test_edge_upstream.py`).
+Rien à changer côté carte.
+
+Le Sagem s'ajuste alors (« RANGING TERMINÉ (success) », puis +0,00 µs, −20 dBFS, MER 23,4 dB), prend son adresse
+(10.10.0.10), s'enregistre en DOCSIS 3.0 sur 3 des 4 descendants (le 3e, 314 MHz, non acquis) et son routeur prend
+10.10.0.11. Mais le ping à travers lui perd 85 à 100 % : la carte trouve les rafales de données (préambule de 52
+symboles, P 15 000-18 000) sans en décoder aucune (« fail 5 » au premier mot de code), en 64-QAM (MER 20-30 dB) comme
+en 16-QAM (MER 11-15 dB), alors que REQ, IM et SM (QPSK) se décodent. À voir côté carte : la démodulation des données
+(LMS, taps de départ, phase, ordre des bits). Captures `t91w-us.pcap` et `t91x-us16.pcap`.
