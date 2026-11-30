@@ -20,6 +20,7 @@ from . import cmcfg, modeminfo, registration
 from . import docsis_mac as mac
 from .upstream import TS_RATE
 
+REQ_ADD = os.environ.get("SDR_CMTS_REQ_ADD") == "1"   # (diagnostic, see _request)
 SM_MINISLOTS = 12          # Station Maintenance grant (RNG-REQ burst = 9 mini-slots at 1.28 Msym/s)
 SPLIT_MIN_BYTES = 4000     # MTC: a request up to this size is granted on one channel only
 REQ_MULT = 4               # bytes per request unit of a flow without TLV 24.26 (MULPIv3.0 C.2.2.8.12)
@@ -365,7 +366,15 @@ class CmtsCore:
         with self.lock:
             known = sid in self.by_sid
             if known and minislots:
-                self.pending[sid] = minislots
+                if REQ_ADD and sid in self.pending:
+                    # (diagnostic: a request before the previous one was granted adds to it; with
+                    # the edge PHY's longer request -> grant loop, a replaced request was lost)
+                    tot = self.pending[sid] + minislots
+                    self.pending[sid] = min(255, tot)
+                    if tot > 255:
+                        self.pending_more[sid] = self.pending_more.get(sid, 0) + self._bytes_in(tot - 255)
+                else:
+                    self.pending[sid] = minislots
                 if self.grant_ahead_s:
                     self.active[sid] = (self.mux.now_ts + int(self.grant_ahead_s * TS_RATE), minislots)
             elif known and not self.grant_ahead_hold:   # 0: nothing more queued (former rule)
