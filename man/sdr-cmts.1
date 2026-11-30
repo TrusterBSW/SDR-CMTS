@@ -228,6 +228,9 @@ B210, J.83 encoding, shaping and timed send in a process of their own (cmts/radi
 \fB\-\-ds\-spacing\fR \fIDS_SPACING\fR
 spacing of the bonded downstream channels (Hz) (default: 8e6)
 .TP
+\fB\-\-ds\-gap\fR \fIF:G\fR
+the downstream channels above F moved up by G (Hz), e.g. 306e6:48e6: two edge PHY boards kept apart so that neither one's images at +/\-41.712 MHz (its sample rate) fall on the other's channels (7020 + 7010 adjacent, 282\-338 MHz: 298 and 322 MHz lost again and again; 282\-306 + 362\-386 MHz: 8 channels, 370 Mbit/s, 2026\-11\-30)
+.TP
 \fB\-\-ds\-layout\fR \fI{up,around}\fR
 bonded downstream channels: 'up' from \-\-freq every \-\-ds\-spacing; 'around': \-\-freq (the primary) in the middle, the others on both sides (6 channels: the only layout where the Sagem used its upstream grants, 2026\-10\-11) (default: around)
 .TP
