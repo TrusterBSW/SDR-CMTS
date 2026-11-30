@@ -287,6 +287,13 @@ class EdgeUpstream:
         self.stats["commands"] += len(out)
         self.board.send(out)
 
+    def _dump_on(self):
+        """(diagnostic) dumps only while the file <dump_dir>/on exists (the modem registers first), 400 at most."""
+        t = time.monotonic()
+        if t - getattr(self, "_dump_chk", 0.0) > 0.5:
+            self._dump_chk, self._dump_flag = t, os.path.exists(os.path.join(self.dump_dir, "on"))
+        return self._dump_flag and self._dumps + len(self._dump_meta) < 400
+
     def _sweep(self, g):
         """(diagnostic, SDR_CMTS_EDGE_SWEEP_MS) back-to-back IM searches up to the end of this MAP."""
         p = self.prof[mac.IUC_INIT_MAINT]
@@ -392,7 +399,7 @@ class EdgeUpstream:
             self.stats["no_answer"] += 1
         c = usr.command_fast(ck, bps, prew, a, min(npos, (1 << 20) - 1), nsym, p.seed if p.scrambler else 0,
                              self._rho_w, tapw, lms=lms, chan=self.chan, mu=13 if learnt else 12, multi=multi, **rs)
-        if self.dump_dir and data:
+        if self.dump_dir and data and self._dump_on():
             # (diagnostic: the board sends the data burst's symbols back instead of decoding them)
             c = bytearray(c)
             c[2] |= 1 << 3                             # bit 19 of word 0: dump
@@ -437,7 +444,9 @@ class EdgeUpstream:
         if meta is not None and r.get("sym") is not None:
             self._dumps += 1
             np.savez(os.path.join(self.dump_dir, f"burst{self._dumps:04d}.npz"), sym=r["sym"], P=r["P"],
-                     level=r["level"], f0=r.get("f0", 0.0), tick=4 * r["pos"], **meta)
+                     level=r["level"], f0=r.get("f0", 0.0), tick=4 * r["pos"], agc=r.get("agc", 0.0),
+                     slip=r.get("slip", 0.0), mer=r.get("mer", 0.0), freq=r.get("freq", 0.0),
+                     taps=np.asarray(r.get("taps", [])), **meta)
             self.stats["dumped"] += 1
             return
         if r["cookie"] in self._sweep_ck:
