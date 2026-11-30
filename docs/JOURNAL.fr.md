@@ -1342,3 +1342,16 @@ Le Sagem s'ajuste alors (« RANGING TERMINÉ (success) », puis +0,00 µs, −20
 symboles, P 15 000-18 000) sans en décoder aucune (« fail 5 » au premier mot de code), en 64-QAM (MER 20-30 dB) comme
 en 16-QAM (MER 11-15 dB), alors que REQ, IM et SM (QPSK) se décodent. À voir côté carte : la démodulation des données
 (LMS, taps de départ, phase, ordre des bits). Captures `t91w-us.pcap` et `t91x-us16.pcap`.
+
+Rafales de données réparées (côté sdr-cmts) : la carte renvoie, en diagnostic (`SDR_CMTS_EDGE_DUMP_DIR`, bit 19 du
+mot 0), les symboles égalisés d'une rafale au lieu de la décoder ; le PC en décode 11 sur 11 sans une correction
+(MER 23-24 dB sur les 100 premiers symboles, 33 dB ensuite). Le premier mot de code tombait parce que la carte
+partait de l'égaliseur unité (taps jamais gardées, aucune rafale n'étant décodée), puis, une fois les taps gardées,
+de taps qui portaient la phase de porteuse de la rafale précédente (tap centrale à ±25°). `cmts/edge_upstream.py`
+garde maintenant les taps apprises sur une rafale propre (MER ≥ 21 dB en 64-QAM) même si son premier mot a échoué,
+leur retire la phase (tap principale réelle) et repart de l'égaliseur unité après une rafale ratée à MER faible.
+Ping 30/30 (69 ms), rafales longues à MER 35-38 dB, descendant TCP 184 Mbit/s sur 3 canaux. Montant encore faible :
+TCP 0,4-0,6 Mbit/s, UDP à 5 Mbit/s 18-22 % de pertes, sans rafale ratée au décodage ; beaucoup de grants
+« none » (dont les grants en avance non remplis) ; une MAP 8 ms en avance au lieu de 4 n'y change rien. À suivre :
+une capture brute (7010) pendant l'envoi dira si le modem émet dans ces grants. Le descendant non acquis a changé :
+canal 3 (314 MHz) avant, canal 4 (322 MHz) à 14:46.
