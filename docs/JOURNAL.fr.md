@@ -1379,4 +1379,25 @@ octets 0 %), et ni les grants en avance, ni une MAP 8 ms en avance, ni des requ�
 que la carte trouve mais rate au premier mot de code (« échec 5 au mot 0 », MER de 15 à 36 dB). Les mêmes rafales,
 renvoyées en symboles (`SDR_CMTS_EDGE_DUMP_DIR`, activé une fois le modem enregistré par le fichier `<dir>/on`), se
 décodent sur le PC à 206 sur 207, même avec un gain pris sur les 16 premiers symboles : le défaut est dans le passage
-symboles → octets de la carte (niveau de décision, slicer, entrée de us_rs), à corriger dans us_engine côté carte.
+symboles → octets de la carte (niveau de décision, slicer, entrée de us_rs), à corriger dans us_engine côté carte (conclusion revue ci-dessous).
+
+Cause réelle (analyse de la session 7020 sur une capture complète, fragments IP compris : le filtre « udp port » d'une
+première capture perdait les fragments suivants des gros EPHB, et avec eux tous les échecs) : les rafales en échec
+sont mal démodulées de bout en bout, et tout dépend des taps de départ envoyées dans la commande. Taux d'échec selon
+l'énergie de leurs taps latérales : 1 % sous −18 dB (l'unité comprise), 38 % de −18 à −16 dB, 99-100 % au-delà. Le LMS
+de la carte (pas fixe, erreur signée) fait dériver les taps latérales sur des rafales de 9 000 à 32 000 symboles, et
+des taps apprises par une rafale mal démarrée, que je gardais (« MER ≥ 21 dB »), abîmaient la suivante. Corrigé dans
+`cmts/edge_upstream.py` : taps gardées seulement d'une rafale décodée en entier, tap principale au milieu, taps
+latérales ≤ −20 dB ensemble ; égaliseur unité après tout échec (test dans `tests/test_edge_upstream.py`). Montant :
+UDP 5 Mbit/s 0,46 % de pertes, 10 Mbit/s 9,8 reçus (1,2 %), TCP 6,7 Mbit/s, ping de 1400 octets sans perte.
+
+T91, 10 min de charge (18:06-18:16, TCP dans les deux sens en même temps) : descendant 10,8 Mbit/s, montant 5,9 Mbit/s,
+modem en ligne de bout en bout, Zynq du 7020 au plus à 77 °C, 384 rafales de données ratées en 10 min.
+
+T92 avec le modem (18:18, 7020 sur 282-306 MHz et 7010 sur 314-338 MHz, 30 dB chacun, démon du 7010 corrigé pour la
+relance) : RCC à 8 canaux, la suiveuse calée à −2 µs, 0 retard ; le modem s'enregistre puis récupère ses canaux par
+CM-STATUS jusqu'à 8 sur 8, mais deux canaux décrochent toutes les 10-20 s (« MDD perdu (canal secondaire) » puis
+« retrouvé ») : 298 MHz sur le 7020 et 322 MHz sur le 7010, chacun à ±4 MHz de l'oscillateur de sa carte (294 et 326
+MHz). Le descendant TCP s'effondre (1,3 Mbit/s en 4 flux) et un ping sur six se perd. Arrêt par la protection à 79,1 °C
+du 7020 au bout de 3 min (il sortait des 10 min de charge). À reprendre après refroidissement : recalibration tx_quad
+sur les deux cartes au démarrage, puis 25 dB ou 7 canaux.
