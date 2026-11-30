@@ -1401,3 +1401,10 @@ CM-STATUS jusqu'à 8 sur 8, mais deux canaux décrochent toutes les 10-20 s (« 
 MHz). Le descendant TCP s'effondre (1,3 Mbit/s en 4 flux) et un ping sur six se perd. Arrêt par la protection à 79,1 °C
 du 7020 au bout de 3 min (il sortait des 10 min de charge). À reprendre après refroidissement : recalibration tx_quad
 sur les deux cartes au démarrage, puis 25 dB ou 7 canaux.
+
+Suite T92 (ventilateur ajouté sur les cartes : 7020 à ~40 °C au lieu de 72 °C au repos) : le canal faible de chaque
+carte est celui à ±4 MHz de son oscillateur, du côté de l'autre carte (298 MHz sur le 7020, 322 MHz sur le 7010). À
+30 dB il est au seuil (MDD perdues, TCP effondré), à 35 dB il n'est plus acquis ; tx_quad n'y change rien, l'autre
+carte coupée non plus de façon nette. Avec le 7020 à 35 dB et le 7010 à 30 dB : 7 canaux agrégés, 10 min de TCP
+descendant (4 flux) à 318-324 Mbit/s, ping de 1000 octets 0,1 % de pertes, cartes à 39 et 33,5 °C, aucun retard.
+Pour les 8 canaux : éviter ±4 MHz de l'oscillateur de chaque carte (option de décalage à ajouter côté carte).
