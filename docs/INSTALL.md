@@ -98,12 +98,27 @@ stops with exit code 3).
 - **bladeRF 2.0 micro**: `python3 tools/bladerf_check.py --loop` checks the board, the versions,
   USB 3, the gains and 10 s of TX + RX. Its FPGA must match libbladeRF: see `docs/BLADERF.md`.
 - **Wiring**: see the README. Never the RX input without the 8 dB attenuator.
+- **Edge PHY boards** (`--sdr edgephy`, instead of the B210, or behind it): Fishball 7020 (4 DS + 1 US
+  demodulated in its FPGA) and Fishball 7010 (4 DS). Ready-to-write microSD images, start-up and
+  hardware limits: [edge-phy](https://github.com/TrusterBSW/edge-phy) repository (Releases page). In short:
+  - 7020: `fw_setenv hostname fishball7020` once (sdr-cmts finds it as `fishball7020.local`, without
+    avahi on the host); after each boot, once `eco: interface web arrêtée` is in its
+    `/var/log/messages`, `sh /boot/bascule.sh demarre`;
+  - 7010: its daemon starts at boot once the start line is added to `/mnt/jffs2/autorun.sh` (see
+    edge-phy); otherwise `sh /boot/bascule.sh demarre`;
+  - network: the host's wired network; UDP ports 1100 (downstream groups), 1101 (clock and counters),
+    1102 (upstream frames to the host: open it in a firewall, if any), HTTP 8080; `--edgephy-iface` when
+    the host's Wi-Fi is on the same subnet;
+  - bench files: `configs/edgephy-7020.toml` (7020 alone), `edgephy-multi.toml` (7020 + 7010,
+    `ds_gap`), `edgephy.toml` (7010 alone: downstream only, no modem can register on it),
+    `b210-edgephy.toml` (boards behind a B210).
 
 ## 4. First start
 
 ```bash
 sudo sdr-cmts --config /etc/sdr-cmts/sdr-cmts.toml     # package
 python3 sdr_cmts.py --all-in-one --config configs/b210.toml   # sources
+sudo sdr-cmts --config /usr/share/sdr-cmts/configs/edgephy-7020.toml --edgephy-att 30 --all-in-one   # edge PHY board 7020
 ```
 
 Then power the modem on. Within about a minute: `RANGING TERMINÉ`, DHCP, TFTP,

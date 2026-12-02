@@ -1466,7 +1466,7 @@ longueur ; (2) le même TCP en limitant la taille des rafales (Max Concatenated 
 ou des grants plus petits) : moins de trames perdues par rafale ratée, moins de dérive du LMS ; (3) iperf3 TCP à 4 flux
 et `ss -ti` côté serveur pour séparer les pertes de la fenêtre.
 
-### 2026-12-02 : montant à pleine charge (T93) et pertes du descendant (T94), essais de la session 7020
+### 2026-12-02 : montant à pleine charge (T95) et pertes du descendant (T96), essais de la session 7020
 
 Les rafales longues ratées ne venaient pas du LMS mais de la carte : `us_fetch` lisait l'anneau d'échantillons en DDR
 avec une adresse masquée, dont HLS a fait une seule rafale AXI ; une rafale qui passait le bout de l'anneau était lue
@@ -1476,7 +1476,7 @@ au plus avec 1,4 à 2 % de pertes, TCP 7,6. Après : 0 rafale ratée, UDP sans p
 Plafonner la concaténation du modem (TLV 24.14 à 3, 6, 12 ko) dégrade tout (5,7 à 15 Mbit/s en UDP) : abandonné.
 
 Le montant enfin rapide a fait apparaître un gel du descendant au bout de 1 à 2 min (la carte n'émet plus que des
-groupes nuls, le modem est oublié, sdr-cmts s'arrête). Cause mesurée sur la carte (T94a) : chaque groupe (6 032 octets)
+groupes nuls, le modem est oublié, sdr-cmts s'arrête). Cause mesurée sur la carte (T96) : chaque groupe (6 032 octets)
 arrive en 5 fragments IP ; les blocs de 8 groupes envoyés d'une traite (40 trames en ~0,4 ms à 1 Gbit/s) débordent la
 FIFO de réception du GEM du 7020 (555 débordements en 15 s) ; les datagrammes incomplets restent 30 s en réassemblage, la
 mémoire atteint ipfrag_high_thresh (4 Mo) et le noyau jette alors tous les fragments (ReasmFails 0 → 78 136).
@@ -1491,7 +1491,21 @@ par seconde. Deux RNG-RSP émis à plus de 200 ms (T3 du modem) dans cet essai :
 files descendantes pleines à 80 % (message de gestion derrière les données) ; à surveiller.
 Le 7020 s'appelle `fishball7020` (fw_setenv) : `fishball7020.local` essayé, avec une adresse DHCP qui avait changé.
 
-### 2026-12-03 : deux canaux montants sur l'edge PHY (logiciel prêt, matériel non)
+### 2026-12-02 au soir : le descendant seul n'a pas perdu de débit, et les deux sens à la fois (T97)
+
+Descendant seul, TCP 4 flux, 60 s, 4 canaux agrégés : 187 Mbit/s sans espacement, 186 avec (0,5) ; aucun
+débordement de la réception Ethernet du 7020 dans les deux cas : l'espacement ne coûte rien au descendant.
+Les deux sens à la fois : en UDP, 190 Mbit/s descendants (file descendante pleine) et 19,9 montants passent sans
+perte notable ; la capacité y est. En TCP descendant, le montant tombe à 12-15 Mbit/s et le descendant à 131-161 :
+le montant plafonne à ~156 rafales/s (le canal rempli de grants de 255 mini-slots, 6,4 ms chacun), mais les rafales
+ne portent plus que ~10 trames au lieu de 16 ; ce n'est ni la place des ACK (~250 trames/s, regroupées par le PC),
+ni les MAP (le multiplexeur ne met jamais de données quand une MAP est due), ni le processus MAC (56 % d'un cœur).
+Essayés sans gain : `--grant-ahead-every 1 --grant-ahead-scale 8` (montant 16,9, descendant 133-139), file montante
+du modem à 32 Ko (131 + 12,3). Piste ouverte, peu prioritaire (l'utilisateur fait rarement les deux à la fois).
+Les dépôts edge PHY des cartes sont regroupés dans edge-phy (https://github.com/TrusterBSW/edge-phy) :
+firmware, images microSD, limites matérielles.
+
+### 2026-12-03 : deux canaux montants sur l'edge PHY (T98 : logiciel prêt, matériel non)
 
 sdr-cmts sait piloter deux canaux montants démodulés par la même carte edge PHY (`--sdr edgephy --us-channels 2`) :
 un `EdgeUpstream` par canal sur le même `EdgeBoard` (numéro de canal dans les commandes EPHM et les résultats), le

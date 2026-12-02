@@ -115,6 +115,15 @@ without any radio:
 SDR_CMTS_SDR_SIM=1 sdr-cmts --tap none --ds-channels 4     # the whole chain on a simulated radio
 ```
 
+With **edge PHY** boards instead of the B210 (Fishball 7020, and 7010s for more downstream channels;
+ready-to-write microSD images in the [edge-phy](https://github.com/TrusterBSW/edge-phy) repository):
+
+```bash
+sudo sdr-cmts --config /usr/share/sdr-cmts/configs/edgephy-7020.toml --edgephy-att 30 --all-in-one
+sudo sdr-cmts --config /usr/share/sdr-cmts/configs/edgephy-multi.toml \
+     --edgephy-host fishball7020.local,<7010 address> --edgephy-att 30,30 --all-in-one   # 8 DS
+```
+
 `sdr-cmts --help` lists the options, `man sdr-cmts` has everything.
 
 ## How it works
@@ -186,6 +195,12 @@ Examples in [`configs/`](configs/): `b210.toml` (6 DS + 2 US), `2xb210.toml` (tw
 - A **USRP B210** on a USB 3 controller of its own, shared with nothing else; or a bladeRF 2.0 micro.
 - A PC: 3 DS + 1 US run on a 4-core laptop, 6 DS + 2 US on a 6-core i5-9500.
 - One 1:2 splitter, one 8 dB attenuator, a second splitter to monitor.
+- Or, instead of the USB radio, **edge PHY boards**: Fishball boards on gigabit Ethernet (Zynq +
+  AD9363, ~150 €): a **7020** does 4 DS + 1 US demodulated in its FPGA, **7010s** add 4 DS each. On the
+  same closed coax: each board's TX1 output to the modem, the 7020's RX1 input like the B210's RX2
+  (never without attenuation), the transmit attenuation set by `--edgephy-att` (30 dB on our bench); a
+  fan on the 7020 (72-79 °C without). microSD images, board start-up and hardware limits (Ethernet
+  frames/s, bandwidth, frequencies, FPGA): [edge-phy](https://github.com/TrusterBSW/edge-phy) repository.
 
 ```
 B210 TX/RX ── splitter A [in] ──┬── out 1 ── cable modem
@@ -238,7 +253,7 @@ journalctl -u sdr-cmts -f                 # its console
 | MAC | DOCSIS 1.1 to 3.0 registration, MDD, RCC, DSID, Multiple Transmit Channel mode, CM-STATUS |
 | USRP B210 | UHD 4.3 to 4.9; up to 6 DS + 2 US on one; two B210s share the downstream |
 | bladeRF 2.0 micro | libbladeRF, 3 DS + 1 US; choices and limits in [`docs/BLADERF.md`](docs/BLADERF.md) |
-| Edge PHY (in progress) | an FPGA board over Ethernet doing J.83-A itself, `--sdr edgephy`: the Fishball 7020 image "cmts", 4 DS + 1 US demodulated down to the MAC frames in its FPGA (`configs/edgephy-7020.toml`); a Fishball 7010, 4 DS only (`configs/edgephy.toml`); several boards bonded, e.g. a 7020 + 7010s for cheap downstream capacity (`configs/edgephy-multi.toml`); boards behind a B210 too, the B210 keeping the primary and the upstream (`--sdr b210 --edgephy-host`, `configs/b210-edgephy.toml`); a following board that stops is started again; tested against simulated boards only |
+| Edge PHY | an FPGA board over Ethernet doing J.83-A itself, `--sdr edgephy`: the Fishball 7020 image "cmts", 4 DS + 1 US demodulated down to the MAC frames in its FPGA (`configs/edgephy-7020.toml`); a Fishball 7010, 4 DS only (`configs/edgephy.toml`); several boards bonded, e.g. a 7020 + 7010s for cheap downstream capacity (`configs/edgephy-multi.toml`). Board firmware, ready-to-write microSD images and hardware limits (frames/s, bandwidth, frequencies, FPGA): [edge-phy](https://github.com/TrusterBSW/edge-phy) repository. Run with a real modem (Sagem F@st 3686): 7020 alone 186-187 Mbit/s downstream and 24.8 Mbit/s upstream in TCP, 8 DS (7020 + 7010) 343-364 Mbit/s. Boards behind a B210 too, the B210 keeping the primary and the upstream (`--sdr b210 --edgephy-host`, `configs/b210-edgephy.toml`): tested against simulated boards only; a following board that stops is started again |
 | Not implemented | North American DOCSIS (annex B), DOCSIS 3.1 (OFDM), BPI+ encryption |
 
 ## Measurements
@@ -253,6 +268,8 @@ Sagem F@st 3686, iperf3 through the modem:
 | Two B210s, 2 + 2 DS + 2 US, no common 10 MHz, Threadripper 2950X | **188-189 / 49.5 Mbit/s**, 86 min with the follower realigned (12.4 ms) |
 | bladeRF 2.0 micro, 3 DS + 1 US | **138 / 24.5 Mbit/s** |
 | One B210, 4 DS + 2 US, Xeon E5-2630 v4 (10 cores at 2.4 GHz), decoding threads | **186 / 51.5 Mbit/s** (8 flows) |
+| Fishball 7020 as edge PHY, 4 DS 256-QAM + 1 US 64-QAM, i5-9500 | **186-187 Mbit/s** down (4 flows), **24.8** up (TCP), each alone; with UDP both at once: 190 + 19.9 |
+| Fishball 7020 + 7010, 8 DS (282-306 + 362-386 MHz, `--ds-gap`) | **343-364 Mbit/s** down, 10 min |
 | Each option's effect, seen by a second B210 (frequency, level, QAM, spectrum, MDD, UCD) | all as expected (`tools/arg_effects.py`) |
 
 Close to the physical limits of the channels (6 × 256-QAM ≈ 300 Mbit/s, 2 × 64-QAM ATDMA ≈ 50 Mbit/s).
@@ -305,6 +322,7 @@ or share it. Never transmit on that network.
 | [`docs/JOURNAL.fr.md`](docs/JOURNAL.fr.md) | the whole story: each step, measurement and bug (French) |
 | [`docs/TESTS.fr.md`](docs/TESTS.fr.md) | every bench test with its date and result (French) |
 | [`docs/HISTORY.md`](docs/HISTORY.md) | the results of the earlier steps |
+| [edge-phy](https://github.com/TrusterBSW/edge-phy) | the Fishball 7010 and 7020 edge PHY boards: firmware, microSD images, start-up, hardware limits |
 
 Installed with the package in `/usr/share/doc/sdr-cmts/`; from the sources, `man -l man/sdr-cmts.1`.
 
@@ -338,6 +356,9 @@ Other possible evolutions:
 - North American DOCSIS: J.83 annex B downstream; the upstream and the MAC are already the same.
 - bladeRF: 8-bit samples (libbladeRF 2.5+) for 2 US and 4-6 DS; B210s and bladeRFs mixed.
 - More modems at once, a second modem model; BPI+ and IPv6 provisioning.
+- Edge PHY: the 7020 as 1 DS + 2 US with the downstream capacity on 7010s (noted lead, the two-upstream
+  image does not fit yet); upstream and downstream TCP at once (12-15 Mbit/s upstream: the modem's
+  bursts less filled).
 - Offloading the CPU (measured on the i5-9500, 2026-11-01):
   - **integrated GPU** (OpenCL, `tools/gpu_bench.py`): the synthesis of 6 channels, 0.80 core in
     AVX2, takes 0.62 ms per 1.88 ms block on an Intel UHD 630, 0.32 core left on the CPU; ~0.7 core
@@ -345,7 +366,8 @@ Other possible evolutions:
   - **the B210's FPGA**: the 12-bit USB format (`sc12`) cuts the USB traffic by a quarter; the FPGA's
     DDCs on two RX paths cap the master clock at 30.72 MHz (3 DS); a custom "edge QAM" image (J.83,
     QAM, shaping and mixing in the FPGA, as real CMTSs do) would remove ~1.3 cores and ~90 % of the
-    TX USB traffic, at the cost of months of Spartan-6 work;
+    TX USB traffic, at the cost of months of Spartan-6 work; done another way: the Fishball edge PHY
+    boards do J.83 and the upstream demodulation in their FPGA ([edge-phy](https://github.com/TrusterBSW/edge-phy));
   - **the MAC's data path in C**: done for the downstream (2026-11-10, `--ds-dataplane`, on by
     default): frame -> PDU, channel, queues with CoDel, TS packets in `cmts/dsdsp.c`, the same TS
     packets byte for byte; 0.25 -> 0.07 core at 290 Mbit/s of full-size frames, 2 cores (falling

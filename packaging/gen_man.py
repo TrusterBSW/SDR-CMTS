@@ -131,6 +131,9 @@ def main():
             ("SDR_CMTS_BLADERF_META_FORMAT=N", "the libbladeRF enum value of SC16_Q11_META, if the library's "
              "version is not the one expected (see BLADERF.md)."),
             ("SDR_CMTS_US_FAST=0", "every upstream burst decoded by the Python path (diagnostic; slower)."),
+            ("SDR_CMTS_EDGE_PACE=F", "--sdr edgephy: the datagrams of a block go out spaced by F group air times "
+             "(default 0.5; 0 = back to back, as before 2026-12-02, which overflowed the 7020's Ethernet receive "
+             "under heavy upstream load)."),
             ("HOME", "UHD reads ~/.config/uhd.conf (the FPGA image of a B210 clone); the service sets it to /root.")):
         w(f".TP\n.B {esc(var)}\n{esc(what)}\n")
     w(".PP\n" + esc("Other SDR_CMTS_* variables are diagnostics described where the code reads them.") + "\n")
@@ -158,7 +161,9 @@ def main():
         w(f".TP\n.B {esc(cmd)}\n{esc(what)}\n")
     w('.SH "SEE ALSO"\n.BR uhd_find_devices (1),\n.BR uhd_usrp_probe (1),\n.BR bladeRF\\-cli (1),\n'
       ".BR systemctl (1),\n.BR journalctl (1)\n.PP\n"
-      + esc("/usr/share/doc/sdr-cmts/docs/INSTALL.md, BLADERF.md; https://github.com/TrusterBSW/SDR-CMTS") + "\n")
+      + esc("/usr/share/doc/sdr-cmts/docs/INSTALL.md, BLADERF.md; https://github.com/TrusterBSW/SDR-CMTS") + "\n"
+      + ".PP\n" + esc("edge PHY boards (--sdr edgephy, Fishball 7010 and 7020): firmware, ready-to-write microSD "
+                       "images and hardware limits in https://github.com/TrusterBSW/edge-phy") + "\n")
     w(".SH LICENSE\n" + esc("GNU Affero General Public License v3.0 only, or a commercial licence from the "
                             "copyright holder: see /usr/share/doc/sdr-cmts/COMMERCIAL.md. DOCSIS and EuroDOCSIS "
                             "are trademarks of CableLabs; this project is not affiliated with or endorsed by "

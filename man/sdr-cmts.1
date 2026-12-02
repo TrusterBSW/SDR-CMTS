@@ -1,4 +1,4 @@
-.TH SDR\-CMTS 1 "2026-11" "sdr\-cmts 0.1.1" "User Commands"
+.TH SDR\-CMTS 1 "2026-12" "sdr\-cmts 0.1.1" "User Commands"
 .SH NAME
 sdr\-cmts \- EuroDOCSIS 3.0 CMTS on a software radio (USRP B210, bladeRF 2.0 micro)
 .SH SYNOPSIS
@@ -359,6 +359,9 @@ the libbladeRF enum value of SC16_Q11_META, if the library's version is not the 
 .B SDR_CMTS_US_FAST=0
 every upstream burst decoded by the Python path (diagnostic; slower).
 .TP
+.B SDR_CMTS_EDGE_PACE=F
+\-\-sdr edgephy: the datagrams of a block go out spaced by F group air times (default 0.5; 0 = back to back, as before 2026\-12\-02, which overflowed the 7020's Ethernet receive under heavy upstream load).
+.TP
 .B HOME
 UHD reads ~/.config/uhd.conf (the FPGA image of a B210 clone); the service sets it to /root.
 .PP
@@ -416,6 +419,8 @@ a simulated modem, no hardware
 .BR journalctl (1)
 .PP
 /usr/share/doc/sdr\-cmts/docs/INSTALL.md, BLADERF.md; https://github.com/TrusterBSW/SDR\-CMTS
+.PP
+edge PHY boards (\-\-sdr edgephy, Fishball 7010 and 7020): firmware, ready\-to\-write microSD images and hardware limits in https://github.com/TrusterBSW/edge\-phy
 .SH LICENSE
 GNU Affero General Public License v3.0 only, or a commercial licence from the copyright holder: see /usr/share/doc/sdr\-cmts/COMMERCIAL.md. DOCSIS and EuroDOCSIS are trademarks of CableLabs; this project is not affiliated with or endorsed by CableLabs.
 .SH AUTHOR

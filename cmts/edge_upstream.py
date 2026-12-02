@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 BILLY Rémi - see LICENSE and COMMERCIAL.md
 """The upstream demodulated by the edge PHY board itself (Fishball 7020, image "cmts", the
-board's firmware in ~/claude/Pluto-7020/firmware/cmts_us): no upstream samples on the network,
+board's firmware in the edge-phy repository, us/7020: https://github.com/TrusterBSW/edge-phy): no upstream samples on the network,
 the CPU does the MAC only. Same interface as cmts.usproc.RemoteUpstream, for sdr_cmts.py.
 
 Every MAP interval becomes a command to the FPGA (cmts/edgephy_usr.py: preamble, search window,

@@ -2,7 +2,7 @@
 # Copyright (C) 2026 BILLY Rémi - see LICENSE and COMMERCIAL.md
 """Edge PHY: the physical layer on an FPGA board over Ethernet instead of a B210 on USB
 (sdr_cmts.py --sdr edgephy, --radio-process). The board (Fishball / Pluto+ clone, xc7z010 or
-xc7z020 + AD9363, ~/claude/pluto-dvb/docs/EDGEPHY.md) runs the same J.83-A chain as cmts/j83a.py
+xc7z020 + AD9363; firmware, images and limits in the edge-phy repository, https://github.com/TrusterBSW/edge-phy) runs the same J.83-A chain as cmts/j83a.py
 and cmts/dsdsp.c on 4 adjacent 8 MHz channels (FREQ + k x 8 MHz, 41.712 MS/s, 6 samples per
 symbol). One sample counter (the tick, 41.712 MHz) times both directions: no clock line between
 the downstream and the upstream.

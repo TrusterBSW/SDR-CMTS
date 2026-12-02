@@ -1,4 +1,5 @@
 # The Fishball 7020 edge PHY (xc7z020 + AD9363), image "cmts": the downstream as with the 7010
+# Board firmware, ready-to-write microSD images and hardware limits: https://github.com/TrusterBSW/edge-phy
 # (J.83-A on 4 adjacent DS in its FPGA, configs/edgephy.toml), and the upstream demodulated by its
 # FPGA down to the MAC frames (cmts/edge_upstream.py): no upstream samples on the network, the PC
 # runs the MAC only. sdr-cmts finds the image from the board's /status (us.bursts.present).

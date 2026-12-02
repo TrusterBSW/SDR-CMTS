@@ -1,4 +1,5 @@
 # An edge PHY instead of the B210, downstream only: a Fishball 7010 (Pluto+ clone, xc7z010 +
+# Board firmware, ready-to-write microSD images and hardware limits: https://github.com/TrusterBSW/edge-phy
 # AD9363) over Ethernet, doing J.83-A on 4 adjacent DS channels in its FPGA (cmts/edgephy.py).
 # Its upstream stays off: no modem can range on it alone (transmit tests, or extra downstream
 # capacity). For the upstream: the Fishball 7020 image "cmts", configs/edgephy-7020.toml.

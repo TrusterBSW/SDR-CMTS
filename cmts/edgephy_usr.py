@@ -3,8 +3,8 @@
 """Commands and results of the upstream burst receiver in the FPGA of the Fishball 7020 edge PHY
 (image "cmts"): packing the commands, parsing the result messages, equalizer taps.
 
-The format belongs to the board's firmware (~/claude/Pluto-7020/firmware/cmts_us, hls/us_rx.h and
-hls/us_rs.cpp; this file is its cmts/usr.py): any change there is made there first, then here.
+The format belongs to the board's firmware (edge-phy repository, us/7020/hls/us_rx.h and
+us/7020/hls/us_rs.cpp; this file is its us/7020/cmts/usr.py; https://github.com/TrusterBSW/edge-phy): any change there is made there first, then here.
 
 A command (24 u32, little-endian) per MAP interval: the QPSK preamble, the first ADC tick searched
 and how many positions, the data symbols, the scrambler seed, the Reed-Solomon layout (k, 2t, mode:

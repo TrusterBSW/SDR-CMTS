@@ -105,12 +105,27 @@ débranché 20 s après le lancement (le CMTS s'arrête avec le code 3).
   l'USB 3, les gains et 10 s d'émission + réception. Son FPGA doit correspondre à libbladeRF :
   voir `docs/BLADERF.fr.md`.
 - **Câblage** : voir le README. Jamais l'entrée RX sans l'atténuateur de 8 dB.
+- **Cartes edge PHY** (`--sdr edgephy`, à la place du B210, ou en plus derrière lui) : Fishball 7020
+  (4 DS + 1 US démodulé dans son FPGA) et Fishball 7010 (4 DS). Images de microSD prêtes à écrire, mise
+  en route et limites matérielles : dépôt [edge-phy](https://github.com/TrusterBSW/edge-phy) (page Releases). En bref :
+  - 7020 : `fw_setenv hostname fishball7020` une fois (sdr-cmts le trouve par `fishball7020.local`,
+    sans avahi sur l'hôte) ; après chaque démarrage, quand `eco: interface web arrêtée` est dans son
+    `/var/log/messages`, `sh /boot/bascule.sh demarre` ;
+  - 7010 : son démon se lance au démarrage une fois ajoutée la ligne de lancement dans
+    `/mnt/jffs2/autorun.sh` (voir edge-phy) ; sinon `sh /boot/bascule.sh demarre` ;
+  - réseau : le même réseau filaire que l'hôte ; ports UDP 1100 (groupes descendants), 1101 (horloge
+    et compteurs), 1102 (trames montantes vers l'hôte : à ouvrir dans un éventuel pare-feu), HTTP 8080 ;
+    `--edgephy-iface` quand le Wi-Fi de l'hôte est sur le même sous-réseau ;
+  - fichiers de banc : `configs/edgephy-7020.toml` (7020 seul), `edgephy-multi.toml` (7020 + 7010,
+    `ds_gap`), `edgephy.toml` (7010 seul : descendant seulement, aucun modem ne s'y enregistre),
+    `b210-edgephy.toml` (cartes derrière une B210).
 
 ## 4. Premier démarrage
 
 ```bash
 sudo sdr-cmts --config /etc/sdr-cmts/sdr-cmts.toml          # paquet
 python3 sdr_cmts.py --all-in-one --config configs/b210.toml   # sources
+sudo sdr-cmts --config /usr/share/sdr-cmts/configs/edgephy-7020.toml --edgephy-att 30 --all-in-one   # carte edge PHY 7020
 ```
 
 Puis allumer le modem. En une minute environ : `RANGING TERMINÉ`, DHCP, TFTP,
