@@ -1465,3 +1465,28 @@ Essais à faire en premier : (1) UDP montant à 15, 20, 25 et 30 Mbit/s, avec le
 longueur ; (2) le même TCP en limitant la taille des rafales (Max Concatenated Burst TLV 24.14 dans le fichier de config,
 ou des grants plus petits) : moins de trames perdues par rafale ratée, moins de dérive du LMS ; (3) iperf3 TCP à 4 flux
 et `ss -ti` côté serveur pour séparer les pertes de la fenêtre.
+
+### 2026-12-02 : montant à pleine charge (T93) et pertes du descendant (T94), essais de la session 7020
+
+Les rafales longues ratées ne venaient pas du LMS mais de la carte : `us_fetch` lisait l'anneau d'échantillons en DDR
+avec une adresse masquée, dont HLS a fait une seule rafale AXI ; une rafale qui passait le bout de l'anneau était lue
+au-delà, dans de la DDR non écrite (entrée du moteur à −4,8 dBFS, MER de 32 à −10 dB d'un coup ; 5 ratées sur 195,
+toutes à la même position modulo l'anneau). Corrigé dans Pluto-7020 (1d25cad, image `cmts1wrap`). Avant : UDP 24,2 Mbit/s
+au plus avec 1,4 à 2 % de pertes, TCP 7,6. Après : 0 rafale ratée, UDP sans perte jusqu'à 20 Mbit/s, 24,8 reçus à 25.
+Plafonner la concaténation du modem (TLV 24.14 à 3, 6, 12 ko) dégrade tout (5,7 à 15 Mbit/s en UDP) : abandonné.
+
+Le montant enfin rapide a fait apparaître un gel du descendant au bout de 1 à 2 min (la carte n'émet plus que des
+groupes nuls, le modem est oublié, sdr-cmts s'arrête). Cause mesurée sur la carte (T94a) : chaque groupe (6 032 octets)
+arrive en 5 fragments IP ; les blocs de 8 groupes envoyés d'une traite (40 trames en ~0,4 ms à 1 Gbit/s) débordent la
+FIFO de réception du GEM du 7020 (555 débordements en 15 s) ; les datagrammes incomplets restent 30 s en réassemblage, la
+mémoire atteint ipfrag_high_thresh (4 Mo) et le noyau jette alors tous les fragments (ReasmFails 0 → 78 136).
+Deux correctifs :
+- carte (Pluto-7020, S99cmts) : ipfrag_time 1 s, ipfrag_high_thresh 64 Mo : une perte ne coûte plus qu'un groupe nul ;
+- sdr-cmts (edgephy.py) : groupes d'un bloc espacés de 0,5 durée de groupe (`SDR_CMTS_EDGE_PACE`, 0 = d'une traite
+  comme avant ; pas d'espacement pour un bloc à moins de 4 ms de marge).
+Résultats (TCP montant 3 min, 7020 seul) : sans rien, gel ; correctif carte seul : 24,6 Mbit/s tenus, mais ~35 groupes
+perdus par seconde (0,8 % du descendant) ; les deux : 24,8 Mbit/s, ~0,45 débordement par seconde (÷ 75), marge TX 14,7 ms.
+Charge dans les deux sens 150 s (espacement 0,9) : 160 Mbit/s descendant et 14,5 montant en même temps, 0,12 débordement
+par seconde. Deux RNG-RSP émis à plus de 200 ms (T3 du modem) dans cet essai : l'un au démarrage, l'autre avec les
+files descendantes pleines à 80 % (message de gestion derrière les données) ; à surveiller.
+Le 7020 s'appelle `fishball7020` (fw_setenv) : `fishball7020.local` essayé, avec une adresse DHCP qui avait changé.

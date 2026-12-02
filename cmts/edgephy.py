@@ -395,6 +395,10 @@ def edgephy_main(p, pk, q, stop_ev, log, clock=None):
     ports = p.get("ep_ports", (DATA_PORT, CTL_PORT, US_PORT))
     mcr, t_start = p["mcr"], p["t_start"]
     lead_s = p.get("ep_lead_s", 0.015)        # groups handed over this long before their air time
+    # spacing of the data datagrams, in group air times (SDR_CMTS_EDGE_PACE, 0 = back to back as before);
+    # not for a block with less than pace_min_s of margin left
+    pace = float(os.environ.get("SDR_CMTS_EDGE_PACE", "0.5"))
+    pace_min_s = 0.004
     stop = threading.Event()
     if p.get("ep_http", HTTP_PORT):
         try:
@@ -475,7 +479,7 @@ def edgephy_main(p, pk, q, stop_ev, log, clock=None):
         q.put(("started", wall0, base))
         rx_how = "démodulée par la carte (processus MAC)" if p.get("ep_us_freq") else "aucune"
         log(f"[{tag}] émission : bloc 0 = groupe {n0} (tick {air0}), {gpb} groupes par bloc, avance "
-            f"{lead_s * 1e3:.0f} ms ; réception montante {rx_how}")
+            f"{lead_s * 1e3:.0f} ms, espacement {pace:g} groupe ; réception montante {rx_how}")
 
     def ctl_loop():
         nonlocal T0, epoch
@@ -591,7 +595,18 @@ def edgephy_main(p, pk, q, stop_ev, log, clock=None):
                 counters["skipped"] += 1
                 continue
             st["m_min"] = min(st["m_min"], ahead)
+            # The groups of a block spaced out (pace x a group's air time between two datagrams) instead of
+            # sent back to back: each 6 KB group is 5 IP fragments, and a block of 8 at 1 Gbit/s (40 frames in
+            # ~0.4 ms) overflowed the receive FIFO of the 7020's Ethernet under load (T93, 2026-12-02: 644
+            # overruns in 6 min, each one a group lost). Deadlines from the block's start, so that a late
+            # wake-up does not add up; a block already short of margin goes out at once.
+            t_blk = time.perf_counter()
+            paced = pace > 0 and ahead > pace_min_s
             for j in range(ng):
+                if paced and j:
+                    dt = t_blk + j * pace * g_s - time.perf_counter()
+                    if dt > 0:
+                        time.sleep(dt)
                 by_slot = {s: blk[i, j * GROUP:(j + 1) * GROUP] for s, i in by_ch.items()}
                 sd.sendto(pack_group(n_first + j, mask, by_slot), data_addr)
             counters["sent"] += ng
