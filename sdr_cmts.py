@@ -350,15 +350,17 @@ def edgephy_check(a):
     hosts = edgephy_hosts(a)
     if not hosts:
         sys.exit("--sdr edgephy : --edgephy-host (adresse de la carte) manquant")
-    if a.us_channels != 1:
-        sys.exit("--sdr edgephy : un canal montant (--us-channels 1), celui de la première carte")
+    if a.us_channels not in (1, 2):
+        sys.exit("--sdr edgephy : un ou deux canaux montants (--us-channels), ceux de la première carte")
     if a.ds_radios > 1 and a.ds_radios != len(hosts):
         sys.exit(f"--sdr edgephy : --ds-radios {a.ds_radios} pour {len(hosts)} cartes (--edgephy-host) ; inutile ici")
     a.ds_radios = len(hosts)
     a.edgephy_atts = edgephy_atts(a, len(hosts))
     # its RX LO stops at 70 MHz and the channel must stay within ~17 MHz of it
-    if not 53e6 <= a.us_freq <= 65e6:
-        sys.exit(f"--sdr edgephy : canal montant entre 53 et 65 MHz (--us-freq {a.us_freq / 1e6:.2f} MHz)")
+    for _, f in us_channels(a):
+        if not 53e6 <= f <= 65e6:
+            sys.exit(f"--sdr edgephy : canaux montants entre 53 et 65 MHz ({f / 1e6:.2f} MHz avec --us-freq "
+                     f"{a.us_freq / 1e6:.2f} MHz, --us-spacing {a.us_spacing / 1e6:.2f} MHz)")
     # each board's /status: the 7020 image "cmts" demodulates the upstream itself
     # (cmts/edge_upstream.py), any other (a 7010) is downstream only; its downstream channels
     a.edgephy_boards, slots, why = edge_boards(a, hosts, "--sdr edgephy")
@@ -374,6 +376,10 @@ def edgephy_check(a):
     if a.edgephy_us and not a.sim and a.edgephy_kind != "bursts":
         log(f"!! edge PHY {hosts[0]} : pas de récepteur de rafales montantes (pas l'image « cmts » du Fishball 7020) : "
             f"descendant seul, aucun modem ne pourra se caler")
+    if a.us_channels > 1 and not a.sim and (a.edgephy_kind != "bursts"
+                                            or a.edgephy_boards[0].get("us_channels", 1) < a.us_channels):
+        sys.exit(f"--sdr edgephy : --us-channels {a.us_channels}, mais {hosts[0]} n'en démodule que "
+                 f"{a.edgephy_boards[0].get('us_channels', 0)} (image « cmts » à deux us_front du Fishball 7020)")
     for b in a.edgephy_boards[1:]:
         if b["kind"] == "bursts":
             log(f"edge PHY {b['host']} : son récepteur montant n'est pas utilisé (seul celui de la première carte l'est)")
@@ -459,6 +465,27 @@ def build(a, log=print):
         board = EdgeBoard(edgephy_hosts(a)[0], ctl_port, us_port, iface=a.edgephy_iface or None)
         rx = EdgeUpstream(board, tb, mux.ms_counts, core.on_burst, symrate=symrate, im_slack_us=a.im_slack_us,
                           log=log)
+        if a.us_channels > 1:
+            # two upstream channels demodulated by the same board (one us_front each, a shared engine): one
+            # receiver per channel (its channel number in the commands and the results), channel 1 the one
+            # modems range on, the others with their own UCD and MAP stream (as build_us_bonding)
+            chans = us_channels(a)
+            rxs = [rx]
+            for k, (ucid, f) in enumerate(chans[1:], start=1):
+                def on_burst(ev, ucid=ucid):
+                    ev.us_ch = ucid
+                    core.on_burst(ev)
+                r = EdgeUpstream(board, tb, mux.ms_counts, on_burst, chan=k, symrate=symrate,
+                                 im_slack_us=a.im_slack_us, log=log)
+                mux.add_upstream(ucid, f, scheduler=core.channel_scheduler(ucid),
+                                 on_grants=lambda g, r=r: r.add_grants(core.mark_grants(g)),
+                                 ack_ms=lambda r=r: int(r.processed_ts // mux.ms_counts), im=False)
+                rxs.append(r)
+            core.us_rx = rxs
+            rx.all_channels = rxs
+            core.us_chans = chans
+            log(f"{len(chans)} canaux montants démodulés par la carte : "
+                + ", ".join(f"{u}@{f / 1e6:.2f} MHz" for u, f in chans))
     elif getattr(a, "sdr", "b210") == "edgephy":
         rx = NoUpstream()                      # a board that only transmits (a 7010, or --no-edgephy-us)
     elif a.us_process and not a.sim:           # upstream worker in its own process (cmts/usproc.py)
@@ -468,13 +495,14 @@ def build(a, log=print):
         rx = UpstreamRx(mcr / decim, decim, symrate, tb, mux.ms_counts, core.on_burst, log=log, **rx_kw)
     core.ms_syms = int(round(a.minislot * 6.25e-6 * symrate))
     core.us_bits = {"qpsk": 2, "16qam": 4, "64qam": 6}[a.us_mod]
-    if a.us_channels > 1 or getattr(a, "sdr", "b210") == "bladerf":
+    if isinstance(rx, EdgeUpstream):
+        # (MTC segments; channel 1 here, the board's other channels wired above with their own MAP stream)
+        mux.on_grants = lambda g: rx.add_grants(core.mark_grants(g))
+    elif a.us_channels > 1 or getattr(a, "sdr", "b210") == "bladerf":
         # (the bladeRF also with one channel: no FPGA tuning there, the DDC of the upstream process
         # takes the channel out of the wideband stream, away from an LO that cannot go below 70 MHz)
         rx, decim = build_us_bonding(a, mux, core, tb, mcr, symrate, rx_kw, log)
         mux.on_grants = lambda g: rx.add_grants(core.mark_grants(g))     # segment grants flagged
-    elif isinstance(rx, EdgeUpstream):
-        mux.on_grants = lambda g: rx.add_grants(core.mark_grants(g))     # (MTC segments on one channel)
     else:
         mux.on_grants = rx.add_grants
     mux.ack_ms = lambda: int(rx.processed_ts // mux.ms_counts)   # MAP Ack Time: upstream really processed
@@ -1469,6 +1497,8 @@ def run_split(a, mux, core, rx, tb, mcr, decim, pcap, wall0, args, fs_tx, chans,
             params.update(ep_host=b["host"], ep_freq0=f0, ep_slots=slots, ep_mask=mask,
                           ep_att=a.edgephy_atts[r - n_usb],
                           ep_us_freq=a.us_freq if r == 0 and isinstance(rx, EdgeUpstream) else None,
+                          ep_us_freq1=(us_channels(a)[1][1] if r == 0 and isinstance(rx, EdgeUpstream)
+                                       and a.us_channels > 1 else None),
                           ep_iface=getattr(a, "edgephy_iface", "") or None,
                           ep_tag="EDGEPHY" if r == 0 else f"EDGEPHY{r + 1}",
                           pk_shape=(len(g), a.block, 2 + a.tx_queue + (6 if r else 0)))

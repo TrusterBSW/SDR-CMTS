@@ -359,5 +359,33 @@ check("rafale ratée : retour à l'égaliseur unité", up3.eq[5]["w"] is None an
 up3._result(res_t(clean, None), pend)
 check("rafale ratée depuis l'unité : rien gardé", up3.eq[5]["w"] is None and up3.stats["eq_not_kept"] == 3)
 
+# ---------------------------------------------------------------- two upstream channels on one board (2026-12-03)
+# (the image with two us_front: sdr_cmts.py makes one EdgeUpstream per channel on the same EdgeBoard)
+sock4 = Sock()
+board4 = eu.EdgeBoard("x", sock=sock4)
+ev_c = {0: [], 1: []}
+ups = [eu.EdgeUpstream(board4, Tb(), meta["ms_counts"], ev_c[c].append, chan=c, im_slack_us=meta["im_slack_us"])
+       for c in (0, 1)]
+for u in ups:
+    u.set_clock(meta["base"])
+    u.running = True
+check("deux canaux sur une carte : chacun enregistré sous son numéro", board4.chans == {0: ups[0], 1: ups[1]})
+t = steps[1][-1][1] + 100000
+sent = {}
+for c, sid in ((0, 7), (1, 8)):
+    sock4.out.clear()
+    ups[c].add_grants([(t, t + 2048, mac.IUC_STATION_MAINT, sid)])
+    words = np.frombuffer(b"".join(d[8:] for d in sock4.out), "<u4").reshape(-1, usr.CMD)
+    sent[c] = [int(w[0]) for w in words]
+check("canal de chaque commande : celui de son récepteur (bits 22:20 du mot 0)",
+      all(len(sent[c]) == 1 and (sent[c][0] >> 20) & 7 == c for c in (0, 1)),
+      str({c: [hex(w) for w in sent[c]] for c in (0, 1)}))
+for c in (1, 0):
+    board4.message(result_msg(sent[c][0] & 0xffff, 1, chan=c))       # "none": nothing in the grant
+check("résultat de chaque canal rendu à son récepteur seulement",
+      [(e.iuc, e.sid) for e in ev_c[0]] == [(mac.IUC_STATION_MAINT, 7)]
+      and [(e.iuc, e.sid) for e in ev_c[1]] == [(mac.IUC_STATION_MAINT, 8)],
+      f"canal 0 {[(e.iuc, e.sid) for e in ev_c[0]]}, canal 1 {[(e.iuc, e.sid) for e in ev_c[1]]}")
+
 print("PASS" if ok_all else "FAIL")
 sys.exit(0 if ok_all else 1)

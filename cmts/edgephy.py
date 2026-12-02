@@ -215,11 +215,15 @@ def board_info(host, port=HTTP_PORT, timeout=3.0):
     MAC address of its eth0, '' when not said), max_fps (ds.max_frames_per_s: the Ethernet frames
     its daemon can take, None when not said). Raises OSError when the board does not answer."""
     st = status_text(host, port, timeout)
-    out = dict(kind="ds-only", slots=SLOTS, id="", max_fps=None)
+    out = dict(kind="ds-only", slots=SLOTS, id="", max_fps=None, us_channels=0)
     if isinstance(st, dict):
         b = (st.get("us") or {}).get("bursts") or {}
         if isinstance(b, dict) and b.get("present"):
             out["kind"] = "bursts"
+            try:                               # upstream channels its image demodulates (us.channels: 1 or 2)
+                out["us_channels"] = max(1, int((st.get("us") or {}).get("channels", 1)))
+            except (TypeError, ValueError, AttributeError):
+                out["us_channels"] = 1
         try:
             out["slots"] = max(1, int((st.get("ds") or {}).get("slots", SLOTS)))
         except (TypeError, ValueError, AttributeError):
@@ -357,7 +361,9 @@ def board_settings(p):
         if h.strip() == p.get("ep_host"):
             s["mask"] = p["ep_mask"] & int(mk, 0)
     if p.get("ep_us_freq"):                    # (the 7020 image: the bursts' results, no samples)
-        s.update(us_freq=int(round(p["ep_us_freq"])), us_enable=1, us_gate=3)
+        s.update(us_freq=int(round(p["ep_us_freq"])), us_enable=1, us_gate=3,
+                 # second upstream channel (image with two us_front), 0 = none
+                 us_freq1=int(round(p.get("ep_us_freq1") or 0)))
     else:
         s["us_enable"] = 0                     # (downstream only: a 7010, or --no-edgephy-us)
     if p.get("ep_att") is not None:
@@ -370,7 +376,9 @@ def describe(p, r):
     return (f"edge PHY {p['ep_host']} : DS {len(p['ep_slots'])} canaux à partir de {p['ep_freq0'] / 1e6:.3f} MHz "
             f"(masque {p['ep_mask']:#x}), {p['qams'][0]}-QAM, {r['sample_rate'] / 1e6:.3f} MS/s, "
             f"{r['samples_per_group']} éch./groupe ; "
-            + (f"US {p['ep_us_freq'] / 1e6:.2f} MHz démodulé par la carte ; " if p.get("ep_us_freq")
+            + (f"US {p['ep_us_freq'] / 1e6:.2f} MHz"
+               + (f" et {p['ep_us_freq1'] / 1e6:.2f} MHz" if p.get("ep_us_freq1") else "")
+               + " démodulé(s) par la carte ; " if p.get("ep_us_freq")
                else "descendant seul ; ")
             + (f"atténuation {att:.2f} dB" if att is not None else
                "atténuation laissée telle quelle (89,75 dB au démarrage de la carte : rien sur le câble)"))

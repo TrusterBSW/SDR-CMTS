@@ -1490,3 +1490,14 @@ Charge dans les deux sens 150 s (espacement 0,9) : 160 Mbit/s descendant et 14,5
 par seconde. Deux RNG-RSP émis à plus de 200 ms (T3 du modem) dans cet essai : l'un au démarrage, l'autre avec les
 files descendantes pleines à 80 % (message de gestion derrière les données) ; à surveiller.
 Le 7020 s'appelle `fishball7020` (fw_setenv) : `fishball7020.local` essayé, avec une adresse DHCP qui avait changé.
+
+### 2026-12-03 : deux canaux montants sur l'edge PHY (logiciel prêt, matériel non)
+
+sdr-cmts sait piloter deux canaux montants démodulés par la même carte edge PHY (`--sdr edgephy --us-channels 2`) :
+un `EdgeUpstream` par canal sur le même `EdgeBoard` (numéro de canal dans les commandes EPHM et les résultats), le
+second avec son UCD et son flux de MAP (`mux.add_upstream`, ordonnanceur par canal, comme `build_us_bonding`), la
+seconde fréquence envoyée à la carte (`/set?us_freq1=`, 0 avec un seul canal). Au démarrage : canaux entre 53 et
+65 MHz, et refus si la carte n'en démodule pas autant (`us.channels` de son `/status`). Test : `test_edge_upstream.py`
+(chaque commande porte le canal de son récepteur, chaque résultat revient au bon). Sans effet avec un canal.
+Côté carte, l'image du 7020 à deux canaux ne rentre pas dans le FPGA (51 173 LUT, 96 %, essai du 2026-12-03) :
+l'utilisateur garde 4 DS + 1 US. Ce code attend une image qui en aurait la place.
